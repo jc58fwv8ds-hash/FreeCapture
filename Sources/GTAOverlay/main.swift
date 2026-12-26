@@ -705,7 +705,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 found.insert(label)
             }
         }
-        return found.count >= 2
+        if found.count >= 2 { return true }
+        // Addendum 46: the memorial plaque panel (ZOOM / SCROLL /
+        // HIDE TEXT over ~1100 chars of prose, live 2026-12-26
+        // (Sat)) has only "hide text" of the distinctive controls.
+        // Hide/show-text plus a long prose body is a book page.
+        let proseChars = blocks.reduce(0) { $0 + $1.text.count }
+        return (found.contains("hide text") || found.contains("show text"))
+            && proseChars >= 400
     }
 
     /// The page's own text: control labels, button rows, amounts and
