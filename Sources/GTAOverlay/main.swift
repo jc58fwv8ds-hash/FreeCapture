@@ -3046,6 +3046,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // same" and the old page's translation stayed (note 0227,
                 // "one page behind").
                 let texts = Self.readingTextSet(blocks).subtracting(Self.bookControlLabels)
+                // Addendum 48: a finished book page stays. OCR
+                // variance on the memorial panel dropped the
+                // same-screen overlap under the bar seconds after
+                // the page finished, and the whole page was
+                // cleared and retranslated (live 2026-12-26
+                // (Sat)). While the book reader is up and this is
+                // still a book screen, only a page turn (overlap
+                // under 0.35) starts a new read.
+                if Self.isBookScreen(blocks),
+                   self.bookReader?.isVisible ?? false,
+                   !self.autoReadShownTexts.isEmpty,
+                   Self.jaccard(texts, self.autoReadShownTexts) >= 0.35 {
+                    self.lastAutoReadFingerprint = fingerprint
+                    self.lastReadingValidationAt = Date()
+                    self.autoReadBusy = false
+                    self.autoReadBusySince = nil
+                    return
+                }
                 // Note 2352 P0-3: a screen that only GREW (the map picked up
                 // more labels: 13 -> 18 -> 25 blocks, redrawn three times
                 // over the reader) still holds what is shown: same screen.
