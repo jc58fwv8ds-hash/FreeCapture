@@ -1364,7 +1364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.logger.record("menu_gate_dialogue_passed", seconds: seconds,
                                        fields: ["text": changed])
                 }
-                if self.menuScreenActive, !(Self.looksLikeDialogue(changed) || Self.looksLikeLiveSentence(changed)) {
+                if (self.menuScreenActive || self.bookScreenRecent), !(Self.looksLikeDialogue(changed) || Self.looksLikeLiveSentence(changed)) {
                     // A text-dense screen (menu, map, dialogue
                     // log) is reading-mode territory: its lines
                     // are not live dialogue. Dropping the job
@@ -3049,7 +3049,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // Note 2352 P0-3: a screen that only GREW (the map picked up
                 // more labels: 13 -> 18 -> 25 blocks, redrawn three times
                 // over the reader) still holds what is shown: same screen.
-                if self.autoReadOverlayShown || self.readingPanelAutoShown,
+                if (self.autoReadOverlayShown || self.readingPanelAutoShown)
+                    && !(Self.isBookScreen(blocks)
+                         && !(self.bookReader?.isVisible ?? false)),
                    Self.jaccard(texts, self.autoReadShownTexts) >= 0.75
                     || Self.containment(self.autoReadShownTexts, in: texts) >= 0.8 {
                     self.lastAutoReadFingerprint = fingerprint
@@ -3607,7 +3609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.logger.record("instruction_skipped_cluster",
                                        fields: ["dropped": candidates.count - liveCandidates.count])
                 }
-                self.handleInstructionCandidate(blocks: (self.menuScreenActive || self.systemScreenRecent || self.phoneScreenRecent || phoneNow) ? [] : liveCandidates,
+                self.handleInstructionCandidate(blocks: (self.menuScreenActive || self.systemScreenRecent || self.phoneScreenRecent || phoneNow || self.bookScreenRecent) ? [] : liveCandidates,
                                                 videoSize: videoSize)
                 self.handleMessageCard(blocks: cardBlocks, videoSize: videoSize)
             }
@@ -3902,6 +3904,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// (session C6C784D5, 2026-12-03 (Thu)).
     private var lastPhoneScreenAt: Date = .distantPast
     private var phoneScreenRecent: Bool { Date().timeIntervalSince(lastPhoneScreenAt) < 5 }
+    /// Addendum 47: the same memory for book pages. The memorial
+    /// plaque panel's text was chipped by the instruction path and
+    /// plastered as subtitles over the reading display (live
+    /// 2026-12-26 (Sat)); a book page's text belongs to the book
+    /// view alone.
+    private var lastBookScreenAt: Date = .distantPast
+    private var bookScreenRecent: Bool { Date().timeIntervalSince(lastBookScreenAt) < 5 }
 
     /// A screen full of text blocks is reading-mode territory:
     /// its lines are not live dialogue. The dialogue log's last
@@ -3925,6 +3934,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastDenseScanFingerprint = ""
 
     private func noteScreenScanForMenu(_ blocks: [ScreenOCR.Block]) {
+        if Self.isBookScreen(blocks) { lastBookScreenAt = Date() }
         let totalChars = blocks.reduce(0) { $0 + $1.text.count }
         guard blocks.count >= 6, totalChars >= 60 else {
             lastDenseScanFingerprint = ""
