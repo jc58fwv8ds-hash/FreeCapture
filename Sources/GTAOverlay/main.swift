@@ -4752,7 +4752,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// with one keeps its translation untouched.
     static func stripSpeakerEcho(_ translation: String, source: String) -> String {
         guard !source.contains(":"), !source.contains("：") else { return translation }
-        return translation.components(separatedBy: "\n").map { line in
+        // Addendum 44: the echo also lands mid-line ("LOOK DOWN ON"
+        // -> 「見てくれ ルシア：おはよう。 ON」, live 2026-12-26
+        // (Sat)). Remove a known name + ： + short greeting anywhere.
+        var cleaned = translation
+        for name in ["ジェイソン", "ルシア", "ブライアン", "ドニー", "カル", "ジョーイ"] {
+            cleaned = cleaned.replacingOccurrences(
+                of: "\(name)：[^。\n]{0,12}。",
+                with: "", options: .regularExpression)
+        }
+        return cleaned.components(separatedBy: "\n").map { line in
             guard let colon = line.firstIndex(of: "：") else { return line }
             let head = line[..<colon]
             guard head.count <= 12, !head.contains(where: { "。、！？!? ".contains($0) }) else { return line }
