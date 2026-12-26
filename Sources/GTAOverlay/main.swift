@@ -3250,6 +3250,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 Self.lookupReadingTerm($0) != nil
                             }
                     }
+                    // Addendum 56: a control row ("PHOTO STUDIO • SELECT
+                    // X BACK") or a contextual prompt ("Drink with Cal
+                    // and Rhonda") can be picked up by BOTH this sweep
+                    // and the live instruction-chip system at once —
+                    // they are separate ReadingOverlayWindow instances
+                    // with no shared state, so both translated and
+                    // displayed the same line independently, at the
+                    // same timestamp (confirmed live, tonight's logs:
+                    // identical source/translation/second from
+                    // instruction_displayed and reading_block_translated
+                    // — the "same translation twice" report). The
+                    // instruction system already owns a live button
+                    // prompt; this sweep yields to it instead of
+                    // duplicating it.
+                    readBlocks = readBlocks.filter { block in
+                        !Self.promptMatches(block.text, self.instructionShownText)
+                            && !Self.promptMatches(block.text, self.instructionCandidateText)
+                    }
                     // Addendum 49: book blocks merge into ~700-char
                     // chunks; eleven small Gemma calls took 45 s on
                     // the memorial page (live 2026-12-26 (Sat)).
@@ -4059,20 +4077,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // with the phone and go when it goes. The old fingerprint test cleared
         // the phone every seven seconds as its text shifted (addendum 6).
         if plateTrackRef != nil { readingMismatchCount = 0; return }
-        // A finished book page is held by its own jaccard check in
-        // maybeAutoRead (addendum 48, 0.15 bar) against the page's actual
-        // content, which OCR noise on a long prose block survives far
-        // better than this fingerprint's exact-text/position comparison.
-        // Without this, the two gates raced on the same book page with
-        // different answers: this one hit its 14-miss bar roughly every
-        // 8 s on pure OCR jitter (live 2026-12-26 (Sat), session
-        // 7F4669B3, exactly 8.00 s eight times running) and cleared a
-        // page addendum 48's own gate considered unchanged, then never
-        // revalidated — clearReadingDisplay only reset lastAutoReadFingerprint
-        // on the panel path, not here, so the book page never came back
-        // (same-night report, 12:15:47Z-12:15:55Z). The book reader's own
-        // gate is the one source of truth for "is this book page still up".
-        if bookReader?.isVisible ?? false { readingMismatchCount = 0; return }
+        // A book page's own jaccard hold in maybeAutoRead (addendum 48,
+        // 0.15 bar) tolerates OCR noise on a long prose block far better
+        // than this fingerprint's exact-text/position comparison — the
+        // 14-miss counter below used to clear a book page on pure OCR
+        // jitter alone, roughly every 8 s (live 2026-12-26 (Sat), session
+        // 7F4669B3), while the hold check still considered it unchanged.
+        // But bypassing this path OUTRIGHT whenever the book reader is
+        // visible (the first fix tonight) swapped that bug for a slower
+        // one: once the screen genuinely moved on, nothing caught it
+        // except the 4 s auto-read loop's own lenient hold check or, in
+        // one live case, the 15 s health-tick TTL backstop — a book page
+        // stayed up 36+ s after the poster was gone, overlapping an OPEN
+        // prompt chip the player had walked up to (session
+        // 980E5CB0, 2026-12-26 (Sat) 21:4x). screenKindTracker is the
+        // fix for both: it is already debounced (two confirmed scans),
+        // so trust it instead of re-counting misses here. While it still
+        // says .book, hold; once it has confirmed the screen is no
+        // longer a book screen, clear immediately rather than waiting on
+        // either slower path.
+        if bookReader?.isVisible ?? false {
+            if screenKindTracker.stable == .book { readingMismatchCount = 0; return }
+            readingMismatchCount = 0
+            clearReadingDisplay(reason: "screen_changed")
+            return
+        }
         lastReadingValidationAt = Date()
         let shown = !readingShownFingerprint.isEmpty
             ? readingShownFingerprint : autoReadShownFingerprint
@@ -4869,8 +4898,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard GemmaEngine.isInstalled else { return nil }
         await gemmaBookGate.acquire()
         defer { Task { await gemmaBookGate.release() } }
-        let system = "ゲーム画面のボタンやメニューの短いラベルです。説明・注釈・原文を書かず、"
-            + "自然な日本語の訳語だけを出力してください。"
+        let system = "ゲーム画面の短いUI表示（ボタン名・メニュー項目・操作指示・人名や店名の表示など）"
+            + "です。人名・店名はカタカナ表記にすること。それ以外は自然な日本語に訳すこと。"
+            + "説明・注釈・原文は書かず、結果だけを出力してください。"
         guard let value = try? await translator.gemma.translate(word, system: system, maxTokens: 24),
               PlamoTranslator.containsJapanese(value), !PlamoTranslator.containsForeignScript(value)
         else { return nil }
@@ -5698,10 +5728,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } else if let restIndex = restIndexOfLine[index],
                       restIndex < translatedRest.count {
                 let source = rest[restIndex]
-                let translation = Self.tidyLabelTranslation(
+                var translation = Self.tidyLabelTranslation(
                     source: source,
                     translation: Self.scrubEmbeddedProfanity(source: source,
                                                              translation: translatedRest[restIndex]))
+                // Addendum 55: a standalone label (ZOOM, ROTATE, FLIP,
+                // PUT BACK, ...) sent through the ordinary unit/per-line
+                // path above comes back echoed in English — Plamo's
+                // coversAllLines check only counts lines, so an
+                // untouched echo passes it and was returned as if it
+                // were a real translation, never falling back to
+                // anything (live report, 2026-12-26 (Sat) 21:4x: bottom-
+                // right labels still untranslated after the row-level
+                // fix). Retried here, once, against Gemma's
+                // label-shaped prompt (benchmarked 6/6 correct on this
+                // exact shape, main.swift's translateUILabel).
+                if !translation.isEmpty, Self.isStandaloneLabel(source),
+                   !PlamoTranslator.containsJapanese(translation),
+                   let retried = await translateUILabel(source) {
+                    translation = retried
+                }
                 if Self.isSpuriousProfanity(source: source, translation: translation)
                     || translation.trimmingCharacters(in: .whitespaces).isEmpty {
                     logger.record("reading_profanity_suppressed",
