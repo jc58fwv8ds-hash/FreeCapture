@@ -31,11 +31,13 @@ final class OverlayWindow: NSPanel {
     }
 
     func show(_ translation: String, above subtitleTop: CGFloat = 0.16,
-              videoSize: CGSize = CGSize(width: 16, height: 9)) {
+              videoSize: CGSize = CGSize(width: 16, height: 9),
+              avoiding avoidBounds: [CGRect] = []) {
         guard !OverlaySuppression.suppressed else { return }
         translationView.translation = translation
         translationView.subtitleTop = subtitleTop
         translationView.videoSize = videoSize
+        translationView.avoidBounds = avoidBounds
         translationView.needsDisplay = true
         // A display must be visible: if the window was ordered
         // out somewhere, front it again instead of drawing the
@@ -80,6 +82,9 @@ private final class TranslationView: NSView {
     var translation = ""
     var subtitleTop: CGFloat = 0.16
     var videoSize = CGSize(width: 16, height: 9)
+    /// Video-normalized (bottom-left) bounds the plate must not
+    /// cover: button prompts currently shown (addendum 45).
+    var avoidBounds: [CGRect] = []
     override var isFlipped: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -115,8 +120,22 @@ private final class TranslationView: NSView {
         // Addendum 7 (the reference's own rule): the plate sits right above
         // the English, never on it, and a longer translation grows upward.
         let bottom = videoRect.minY + OverlayWindow.plateBottom(subtitleTop: subtitleTop, height: videoRect.height)
-        let y = min(max(bottom + 6, videoRect.minY + 8), videoRect.maxY - height - 8)
+        var y = min(max(bottom + 6, videoRect.minY + 8), videoRect.maxY - height - 8)
         _ = sourceTop
+        // Addendum 45: lift the plate above any button prompt it
+        // would cover, instead of erasing it under the plate.
+        for avoid in avoidBounds {
+            let avoidRect = NSRect(
+                x: videoRect.minX + avoid.minX * videoRect.width,
+                y: videoRect.minY + avoid.minY * videoRect.height,
+                width: avoid.width * videoRect.width,
+                height: avoid.height * videoRect.height).insetBy(dx: -4, dy: -4)
+            let plate = NSRect(x: (bounds.width - width) / 2, y: y,
+                               width: width, height: height)
+            if plate.intersects(avoidRect) {
+                y = min(avoidRect.maxY + 6, videoRect.maxY - height - 8)
+            }
+        }
         let rect = NSRect(x: (bounds.width - width) / 2, y: y,
                           width: width, height: height)
         NSColor.black.withAlphaComponent(0.67).setFill()

@@ -215,6 +215,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var bookReader: BookReaderWindow?
     /// All text blocks of the latest instruction scan (chip obstacles).
     private var instructionObstacles: [CGRect] = []
+    /// Bounds of the button prompts currently shown; the subtitle
+    /// plate lifts above them instead of covering them (addendum 45).
+    private var instructionBounds: [CGRect] = []
     private var autoReadShownTexts: Set<String> = []
     private var pendingAutoReadTexts: Set<String> = []
 
@@ -1669,7 +1672,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                     "translation": translation])
                     }
                     if self.overlaysActive {
-                        self.overlay?.show(translation, above: job.top, videoSize: job.videoSize)
+                        self.overlay?.show(translation, above: job.top, videoSize: job.videoSize,
+                                           avoiding: self.instructionOverlayShown
+                                               ? self.instructionBounds : [])
                         self.noteSubtitleShown(translation)
                         // Counted only when actually shown, by the
                         // lines of the translation itself (review
@@ -3752,6 +3757,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.alignOverlay()
                 self.instructionOverlay?.show(blocks: results, videoSize: videoSize,
                                               obstacles: self.instructionObstacles)
+                self.instructionBounds = results.map(\.bounds)
                 self.instructionOverlayShown = true
                 self.alignOverlay()
                 self.logger.record(
