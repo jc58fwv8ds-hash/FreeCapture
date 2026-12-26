@@ -362,7 +362,23 @@ final class PlamoTranslator {
         identityFailureCount = 0
     }
 
-    func translate(_ text: String, maxTokens: Int = 256) async throws -> String {
+    /// `whole` (addendum 54): a merged book/poster chunk (addendum 49)
+    /// is prose, not a line-for-line UI list — translated Japanese
+    /// almost never keeps the source's arbitrary screen-width line
+    /// wrapping, so coversAllLines rejected nearly every one of these
+    /// chunks on its first (and only useful) request, fell into the
+    /// per-input-LINE decomposition below, and re-split the chunk back
+    /// into the many small per-line calls addendum 49 merged it to
+    /// avoid — each line trying Gemma again before falling to Plamo.
+    /// That is what turned one merged 700-char request back into
+    /// eleven small ones and cost 45 s on the memorial page even after
+    /// addendum 49 (live 2026-12-26 (Sat), confirmed in
+    /// requestTranslation's two `gemma_fallback` log entries per chunk
+    /// in session 7F4669B3). A whole chunk takes the single request's
+    /// answer as-is — requestTranslation already tries Gemma once and
+    /// falls back to Plamo once inside that one call, which is exactly
+    /// "try the fast path, fall back once", not per fragment.
+    func translate(_ text: String, maxTokens: Int = 256, whole: Bool = false) async throws -> String {
         let normalized = normalizeSlang(OCRFixes.apply(text))
         if normalized != text { onNormalized?(text, normalized) }
         let text = normalized
@@ -371,6 +387,11 @@ final class PlamoTranslator {
             .filter { !$0.isEmpty }
         guard !inputLines.isEmpty else { throw TranslationError.emptyTranslation }
         let combined = try await requestTranslation(text, maxTokens: maxTokens)
+        if whole {
+            let cleaned = combined.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { throw TranslationError.emptyTranslation }
+            return cleaned
+        }
         if Self.coversAllLines(combined, inputLines: inputLines),
            !Self.isEchoedExample(input: text, output: combined) {
             // Addendum 7: an ordinary English word left in the Japanese
@@ -850,7 +871,7 @@ final class PlamoTranslator {
         return result
     }
 
-    private static func containsJapanese(_ text: String) -> Bool {
+    static func containsJapanese(_ text: String) -> Bool {
         text.unicodeScalars.contains(where: {
             (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value)
         })

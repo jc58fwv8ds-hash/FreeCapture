@@ -135,6 +135,37 @@ private final class TranslationScheduler {
     }
 }
 
+/// An N-slot concurrency gate (addendum 54) for book/poster chunks
+/// (`whole: true`), separate from TranslationScheduler's single Plamo
+/// slot above. Those chunks go to Gemma, whose server batches real
+/// concurrent requests at no extra wall-clock cost up to at least four
+/// (measured 2026-12-26 (Sat): ~13 tok/s for one request, ~53-57 tok/s
+/// aggregate at four concurrent — one request's wall time, not four
+/// times it). Plamo's llama-server runs a single generation slot and
+/// genuinely needs TranslationScheduler's serialized, priority-aware
+/// gate so a subtitle can preempt a slow background read; Gemma has no
+/// such priority need among book chunks (they are all background
+/// reading work) and no such capacity limit, so queuing them one at a
+/// time behind the Plamo gate — as they were before this addendum —
+/// wasted exactly the concurrency the addendum-40 dispatch loop below
+/// ("four blocks in flight") was already sized for.
+actor ConcurrencyGate {
+    private var available: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(slots: Int) { available = slots }
+
+    func acquire() async {
+        if available > 0 { available -= 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty { available += 1 }
+        else { waiters.removeFirst().resume() }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var preview: NSWindow!
     private var overlay: OverlayWindow!
@@ -144,6 +175,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Serializes access to the one translation server by
     /// priority (fourth review 4R.1).
     private let translationScheduler = TranslationScheduler()
+    /// Addendum 54: book/poster chunks' real concurrency slot, separate
+    /// from the Plamo-only gate above (see ConcurrencyGate).
+    private let gemmaBookGate = ConcurrencyGate(slots: 4)
     private var logger: DiagnosticLogger!
     private var pending: [TranslationJob] = []
     private var translating = false
@@ -4791,12 +4825,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func gatedTranslate(_ text: String, maxTokens: Int,
-                                priority: TranslationScheduler.Priority) async -> String? {
+                                priority: TranslationScheduler.Priority, whole: Bool = false) async -> String? {
+        // Addendum 54: a whole book/poster chunk takes the Gemma
+        // concurrency gate, not the single Plamo slot — see
+        // ConcurrencyGate and gemmaBookGate's declaration. The rare
+        // in-call fallback to Plamo (inside PlamoTranslator.
+        // requestTranslation, when Gemma's answer fails validation)
+        // still reaches the real single-slot llama-server without
+        // going through TranslationScheduler's accounting; today that
+        // fallback already runs while holding the OLD single global
+        // gate for the whole, much longer Gemma attempt too, so this
+        // is a narrower window of unaccounted Plamo traffic than
+        // before, not a new one.
+        if whole {
+            await gemmaBookGate.acquire()
+            defer { Task { await gemmaBookGate.release() } }
+            return try? await translator.translate(text, maxTokens: maxTokens, whole: true)
+        }
         guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
             return nil
         }
         defer { translationScheduler.release() }
         return try? await translator.translate(text, maxTokens: maxTokens)
+    }
+
+    /// Addendum 55: a bare UI label (ZOOM, ROTATE, FLIP, PUT BACK, ...)
+    /// sent to Plamo under its dialogue-tuned prompt and few-shot
+    /// examples is echoed back in English unchanged — confirmed live
+    /// (benchmark 2026-12-26 (Sat): Plamo 0/6 on ROTATE / FLIP / ZOOM
+    /// IN / ZOOM OUT / PUT BACK / TURN PAGE, Gemma 6/6 correct in
+    /// 0.5-1.7 s each) — which is why every one of these needed a
+    /// manual entry in reading-terms.json before it could ever show in
+    /// Japanese: the 0.8B model has no few-shot shape for "one bare
+    /// imperative label, no dialogue, no speaker" and just gives up.
+    /// Goes straight to Gemma with a prompt shaped for exactly that
+    /// input instead of growing the fixed dictionary further; nil
+    /// (Gemma not installed, or its own answer unusable) lets the
+    /// caller fall back to the dictionary/Plamo path as before. The
+    /// per-word cost here is paid once per distinct label this
+    /// session — the caller's block-level result (the whole label row)
+    /// is cached by translateReadingBlock same as any other block.
+    private func translateUILabel(_ word: String) async -> String? {
+        guard GemmaEngine.isInstalled else { return nil }
+        await gemmaBookGate.acquire()
+        defer { Task { await gemmaBookGate.release() } }
+        let system = "ゲーム画面のボタンやメニューの短いラベルです。説明・注釈・原文を書かず、"
+            + "自然な日本語の訳語だけを出力してください。"
+        guard let value = try? await translator.gemma.translate(word, system: system, maxTokens: 24),
+              PlamoTranslator.containsJapanese(value), !PlamoTranslator.containsForeignScript(value)
+        else { return nil }
+        return value
+    }
+
+    /// Gemma's label-shaped prompt first (addendum 55), falling back to
+    /// the ordinary Plamo path when Gemma is unavailable or unusable.
+    private func resolveLabelTranslation(_ word: String, priority: TranslationScheduler.Priority) async -> String? {
+        if let value = await translateUILabel(word) { return value }
+        return await gatedTranslate(word, maxTokens: Self.readingTokenLimit(for: word), priority: priority)
     }
 
     /// Translates one reading-mode block at the given scheduler
@@ -4829,7 +4914,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ? await PlamoTranslator.$readingPrompt.withValue(prompt) {
                 await gatedTranslate(text,
                                      maxTokens: Self.readingTokenLimit(for: text),
-                                     priority: priority) ?? ""
+                                     priority: priority, whole: true) ?? ""
             }
             : await PlamoTranslator.$readingPrompt.withValue(prompt) {
                 await translateReadingBlockUncached(text, priority: priority)
@@ -5519,8 +5604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 for word in trimmed.components(separatedBy: .whitespaces) where !word.isEmpty {
                     if let term = Self.readingTerms[word.lowercased()] {
                         words.append(term)
-                    } else if let value = await gatedTranslate(word, maxTokens: Self.readingTokenLimit(for: word),
-                                                               priority: priority) {
+                    } else if let value = await resolveLabelTranslation(word, priority: priority) {
                         // A word that came back as nothing but a curse
                         // ("SURDAS" -> 「クソッ」, note 2317) stays as
                         // the source word.
