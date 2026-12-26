@@ -113,11 +113,50 @@ final class ReadingLabelsView: NSView {
     /// from scratch, so chips do not jump between redraws when other
     /// chips or obstacles shift slightly (dynamic map labelling's
     /// "no flicker, no jump" requirement; Been et al. 2006).
-    private var remembered: [String: (rect: CGRect, wrap: CGFloat, translation: String, seenAt: Date)] = [:]
+    private var remembered: [String: (rect: CGRect, wrap: CGFloat, translation: String, source: String, seenAt: Date)] = [:]
 
-    private static func placementKey(source: String, bounds: CGRect) -> String {
+    /// Position bucket only (addendum 60): OCR reads the same on-screen
+    /// label slightly differently from frame to frame (a name tag read
+    /// "KYLE" / "KY I" / "CYLI" across three scans a few seconds apart,
+    /// live 2026-12-26 (Sat), session 9323D9DC) — keying this cache by
+    /// source text as well as position meant ordinary OCR noise looked
+    /// like a brand new chip every time, so the "no flicker, no jump"
+    /// placement memory below never actually applied to the one place
+    /// it would help most: a short, noise-prone label. Source is still
+    /// compared at lookup (isSameSource), just fuzzily instead of
+    /// exactly, and the translation must still match exactly — a chip
+    /// whose actual output differs gets a fresh placement regardless of
+    /// why the output differs.
+    private static func placementKey(bounds: CGRect) -> String {
         let cx = Int((bounds.midX * 20).rounded()), cy = Int((bounds.midY * 20).rounded())
-        return "\(source)@\(cx),\(cy)"
+        return "\(cx),\(cy)"
+    }
+
+    /// Exact match, or — for a short label — close enough that it reads
+    /// as OCR noise on the same text rather than different text. Edit
+    /// distance against the shorter string's length, same shape as
+    /// SubtitleChangeDetector's existing sameCaption bar, scoped to
+    /// short strings only: the risk of conflating two genuinely
+    /// different short labels this way is real, so this never applies
+    /// to anything long enough to be a sentence or a paragraph.
+    private static func isSameSource(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        guard a.count <= 16, b.count <= 16, !a.isEmpty, !b.isEmpty else { return false }
+        let distance = editDistance(Array(a), Array(b))
+        return Double(distance) <= Double(max(a.count, b.count)) * 0.4
+    }
+
+    private static func editDistance(_ a: [Character], _ b: [Character]) -> Int {
+        var row = Array(0...b.count)
+        for (i, left) in a.enumerated() {
+            var next = [i + 1] + Array(repeating: 0, count: b.count)
+            for (j, right) in b.enumerated() {
+                next[j + 1] = min(row[j + 1] + 1, next[j] + 1,
+                                  row[j] + (left == right ? 0 : 1))
+            }
+            row = next
+        }
+        return row[b.count]
     }
 
     /// P2: a paragraph — a multi-line block, or five or more words
@@ -175,7 +214,7 @@ final class ReadingLabelsView: NSView {
         }
         var placed: [NSRect] = []
         let now = Date()
-        var drawnKeys: [String: (rect: CGRect, wrap: CGFloat, translation: String, seenAt: Date)] = [:]
+        var drawnKeys: [String: (rect: CGRect, wrap: CGFloat, translation: String, source: String, seenAt: Date)] = [:]
         for item in items {
             // Vision and NSView both grow y upward, so the normalized
             // block maps straight into the letterboxed video rect.
@@ -228,8 +267,9 @@ final class ReadingLabelsView: NSView {
             // the chip is given up (see baseWrapWidth above).
             var chosen: NSRect?
             var chosenWrapWidth = baseWrapWidth
-            let key = Self.placementKey(source: item.source, bounds: item.bounds)
-            if let previous = remembered[key], previous.translation == item.translation {
+            let key = Self.placementKey(bounds: item.bounds)
+            if let previous = remembered[key], previous.translation == item.translation,
+               Self.isSameSource(previous.source, item.source) {
                 let rect = NSRect(x: videoRect.minX + previous.rect.minX * videoRect.width,
                                   y: videoRect.minY + previous.rect.minY * videoRect.height,
                                   width: previous.rect.width * videoRect.width,
@@ -281,7 +321,7 @@ final class ReadingLabelsView: NSView {
                                            width: chipRect.width / videoRect.width,
                                            height: chipRect.height / videoRect.height),
                               wrap: chosenWrapWidth / videoRect.width,
-                              translation: item.translation, seenAt: now)
+                              translation: item.translation, source: item.source, seenAt: now)
             NSColor.black.withAlphaComponent(0.85).setFill()
             NSBezierPath(roundedRect: chipRect, xRadius: 6, yRadius: 6).fill()
             attributed.draw(with: NSRect(x: chipRect.minX + 7, y: chipRect.minY + 4,
