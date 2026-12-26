@@ -3673,7 +3673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             instructionCandidateText = ""
             if instructionOverlayShown || !instructionTranslatingText.isEmpty {
                 instructionMissCount += 1
-                if instructionMissCount >= 2 {
+                if instructionMissCount >= 6 {
                     if instructionOverlayShown {
                         instructionOverlay?.orderOut(nil)
                         instructionOverlayShown = false
@@ -4017,7 +4017,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // misses (about six seconds of scans) still bound how
         // long a stale display can linger, and the 15-second
         // TTL in the health tick remains the backstop.
-        guard readingMismatchCount >= 6 else { return }
+        guard readingMismatchCount >= 14 else { return }
         readingMismatchCount = 0
         clearReadingDisplay(reason: "screen_changed")
     }
