@@ -715,6 +715,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             && proseChars >= 400
     }
 
+    /// Consecutive book blocks merged into ~700-char chunks,
+    /// paragraph breaks kept, bounds unioned.
+    static func mergedBookChunks(_ blocks: [ScreenOCR.Block]) -> [ScreenOCR.Block] {
+        var chunks: [ScreenOCR.Block] = []
+        for block in blocks {
+            if let last = chunks.last, last.text.count + block.text.count <= 700 {
+                chunks[chunks.count - 1] = ScreenOCR.Block(
+                    text: last.text + "\n\n" + block.text,
+                    bounds: last.bounds.union(block.bounds))
+            } else {
+                chunks.append(block)
+            }
+        }
+        return chunks
+    }
+
     /// The page's own text: control labels, button rows, amounts and
     /// scraps removed line by line, empty blocks dropped, reading order kept.
     static func bookContentBlocks(_ blocks: [ScreenOCR.Block]) -> [ScreenOCR.Block] {
@@ -3175,12 +3191,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // pause menu, 2026-12-02 (Wed)). A block with a
                     // fixed-term hit is exempt: real UI text lives
                     // there, not on plates.
-                    let readBlocks = rawReadBlocks.filter { block in
+                    var readBlocks = rawReadBlocks.filter { block in
                         !Self.isNoiseBlock(block.text)
                             || block.text.components(separatedBy: "\n").contains {
                                 Self.lookupReadingTerm($0) != nil
                             }
                     }
+                    // Addendum 49: book blocks merge into ~700-char
+                    // chunks; eleven small Gemma calls took 45 s on
+                    // the memorial page (live 2026-12-26 (Sat)).
+                    readBlocks = bookMode
+                        ? Self.mergedBookChunks(readBlocks) : readBlocks
                     if readBlocks.count != rawReadBlocks.count {
                         self.logger.record("reading_noise_blocks_skipped",
                                            fields: ["count": rawReadBlocks.count - readBlocks.count])
@@ -3231,7 +3252,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             inFlight.append((index, Task {
                                 await self.translateReadingBlock(text,
                                                                  priority: .autoReading,
-                                                                 book: bookPage)
+                                                                 book: bookPage,
+                                                                 whole: bookMode)
                             }))
                         }
                         for _ in 0..<min(4, readBlocks.count) { startNext() }
@@ -4731,7 +4753,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// as one unit so the model keeps the block's context.
     private func translateReadingBlock(_ text: String,
                                        priority: TranslationScheduler.Priority,
-                                       book: Bool = false, retryFailed: Bool = false) async -> String {
+                                       book: Bool = false, retryFailed: Bool = false,
+                                       whole: Bool = false) async -> String {
         // Same source, same translation (note 0119): a magazine page
         // re-read every few seconds was retranslated each time — 269
         // translations of 128 distinct blocks in two minutes — and the
@@ -4748,9 +4771,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // it sits, and Plamo flattened it and invented a speaker.
         let prompt = ReadingPrompt.current().resolved(book: book || text.count >= 80)
         let started = Date()
-        var result = await PlamoTranslator.$readingPrompt.withValue(prompt) {
-            await translateReadingBlockUncached(text, priority: priority)
-        }
+        // Addendum 49: a merged book chunk is one request; the
+        // line-unit splitter would cut it back into sentences.
+        var result = whole
+            ? await PlamoTranslator.$readingPrompt.withValue(prompt) {
+                await gatedTranslate(text,
+                                     maxTokens: Self.readingTokenLimit(for: text),
+                                     priority: priority) ?? ""
+            }
+            : await PlamoTranslator.$readingPrompt.withValue(prompt) {
+                await translateReadingBlockUncached(text, priority: priority)
+            }
         // Note 1035 C11: where Plamo gave nothing ("LT DUKE 556 ASSAULT
         // RIFLE", "CIGARETTES (FULL)" in the benchmark) and Gemma is already
         // loaded for books, the block is tried once more on Gemma. Gemma is
