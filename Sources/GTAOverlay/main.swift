@@ -3180,8 +3180,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         guard let self else { return }
                         var results: [(source: String, translation: String, bounds: CGRect)] = []
                         var abandoned = false
-                        for block in readBlocks {
-                            if Task.isCancelled { return }
+                        // Addendum 40: four blocks in flight (the Gemma
+                        // server batches: 13 tok/s single, 57 tok/s at
+                        // four concurrent, measured 2026-12-26 (Sat)),
+                        // delivered in reading order so the progressive
+                        // book display keeps its sequence.
+                        var inFlight: [(index: Int, task: Task<String, Never>)] = []
+                        var nextToStart = 0
+                        func startNext() {
+                            guard nextToStart < readBlocks.count else { return }
+                            let index = nextToStart
+                            nextToStart += 1
+                            let text = readBlocks[index].text
+                            inFlight.append((index, Task {
+                                await self.translateReadingBlock(text,
+                                                                 priority: .autoReading,
+                                                                 book: bookPage)
+                            }))
+                        }
+                        for _ in 0..<min(4, readBlocks.count) { startNext() }
+                        while !inFlight.isEmpty {
+                            if Task.isCancelled {
+                                inFlight.forEach { $0.task.cancel() }
+                                return
+                            }
                             // Dialogue outranks reading: while this
                             // screen was being read, a subtitle may
                             // have arrived — the translator is one
@@ -3193,11 +3215,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             // chips were up).
                             if !self.pending.isEmpty || self.translating {
                                 abandoned = true
+                                inFlight.forEach { $0.task.cancel() }
                                 break
                             }
-                            let translation = await self.translateReadingBlock(block.text,
-                                                                               priority: .autoReading,
-                                                                               book: bookPage)
+                            let head = inFlight.removeFirst()
+                            let block = readBlocks[head.index]
+                            let translation = await head.task.value
+                            startNext()
                             results.append((source: block.text, translation: translation,
                                             bounds: block.bounds))
                             if bookMode {
