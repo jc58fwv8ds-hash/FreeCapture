@@ -1404,7 +1404,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.noteSubtitleLines(keptLines)
                     // Dialogue started over an auto-read display of
                     // scene text: the display is cleared (menus excepted).
-                    if self.autoReadOverlayShown, !self.menuScreenActive {
+                    // Addendum 42: a phone screen (an email during a
+                    // movie, live 2026-12-26 (Sat)) is not scene text;
+                    // clearing it 3 s after display made it unreadable.
+                    if self.autoReadOverlayShown, !self.menuScreenActive,
+                       !self.phoneScreenRecent {
                         self.clearReadingDisplay(reason: "dialogue_started")
                     }
                     self.enqueueTranslationJob(job, atFront: false)
@@ -3213,7 +3217,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             // a whole menu (user report, 2026-11-28
                             // (Sat): subtitles abandoned while menu
                             // chips were up).
-                            if !self.pending.isEmpty || self.translating {
+                            // Addendum 42: phone and book reading do
+                            // not abandon for dialogue; during a movie
+                            // subtitles arrive constantly and the email
+                            // translation restarted until it landed in
+                            // a gap, then was cleared by the next line.
+                            if (!self.pending.isEmpty || self.translating),
+                               !bookMode, !screen.phone {
                                 abandoned = true
                                 inFlight.forEach { $0.task.cancel() }
                                 break
