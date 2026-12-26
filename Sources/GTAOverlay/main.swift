@@ -5001,6 +5001,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let missing = messages.filter { block in
             phoneMemoryKey(for: block.text) == nil && !known.contains { Self.overlapsVertically($0.bounds, block.bounds) }
         }
+        // Addendum 50: nothing new to translate and the known
+        // blocks overlap what is shown — the display stands.
+        // OCR variance changed the block set every scan and the
+        // plates flickered (live 2026-12-26 (Sat)).
+        if missing.isEmpty, readingOverlayShown, !known.isEmpty {
+            let drifted = known.contains { block in
+                guard let shown = phoneShownBounds[phoneMemoryKey(for: block.text)
+                        ?? ReadingTranslationCache.key(block.text)] else { return false }
+                return abs(shown.midX - block.bounds.midX) > 0.03
+                    || abs(shown.midY - block.bounds.midY) > 0.03
+            }
+            if !drifted {
+                autoReadBusy = false; autoReadBusySince = nil
+                return
+            }
+        }
         let generation = inputGeneration
         let autoGeneration = autoReadGeneration
         autoReadBusySince = Date()
