@@ -825,4 +825,26 @@ final class ReadingCleanupTests: XCTestCase {
             ScreenOCR.Block(text: "Lucia\nHey babe!",
                             bounds: CGRect(x: 0.36, y: 0.44, width: 0.28, height: 0.08))]).isEmpty)
     }
+
+    // Addendum 37: weapon-wheel labels are not reading material, and a
+    // reading translation never gains a speaker prefix.
+    func testAddendum37WeaponWheelAndSpeakerEcho() {
+        XCTAssertTrue(AppDelegate.isWeaponWheelBlock("HUNTING KNIFE\nMELEE"))
+        XCTAssertTrue(AppDelegate.isWeaponWheelBlock("Pistol\nPISTOL"))
+        XCTAssertFalse(AppDelegate.isWeaponWheelBlock("MELEE"))
+        XCTAssertFalse(AppDelegate.isWeaponWheelBlock("Melee weapons\nSee the shop"))
+        let kept = AppDelegate.readableBlocks([
+            ScreenOCR.Block(text: "HUNTING KNIFE\nMELEE",
+                            bounds: CGRect(x: 0.44, y: 0.44, width: 0.12, height: 0.06)),
+            ScreenOCR.Block(text: "Vertical Look Sensitivity",
+                            bounds: CGRect(x: 0.05, y: 0.60, width: 0.20, height: 0.03)),
+        ]).map(\.text)
+        XCTAssertEqual(kept, ["Vertical Look Sensitivity"])
+        XCTAssertEqual(AppDelegate.stripSpeakerEcho("ルシア：おはよう。", source: "Vertical Look Sensitivity"),
+                       "おはよう。")
+        XCTAssertEqual(AppDelegate.stripSpeakerEcho("ジェイソン：おはよう。", source: "Jason: Morning."),
+                       "ジェイソン：おはよう。")
+        XCTAssertEqual(AppDelegate.stripSpeakerEcho("縦方向視点感度", source: "Vertical Look Sensitivity"),
+                       "縦方向視点感度")
+    }
 }

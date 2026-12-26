@@ -274,7 +274,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // the column its text stands in.
         if let rect = analysis.phoneRect?.insetBy(dx: -0.02, dy: -0.02) {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
-            if inside.count >= 2 { kept = inside; phoneRect = rect }
+            if inside.count >= 2, !inside.contains(where: { isWeaponWheelBlock($0.text) }) {
+                kept = inside; phoneRect = rect
+            }
         }
         // Addendum 21: on a purple system screen the text cues do not
         // get to claim the phone. The game's own settings pages are
@@ -287,7 +289,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // column of menu text may not.
         if phoneRect == nil, !analysis.purple, PhoneCues.isPhone(blocks), let rect = PhoneCues.estimatedRect(blocks) {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
-            if inside.count >= 2 { kept = inside; phoneRect = rect }
+            if inside.count >= 2, !inside.contains(where: { isWeaponWheelBlock($0.text) }) {
+                kept = inside; phoneRect = rect
+            }
         }
         if phoneRect != nil {
             kept = phoneBlocks(kept)
@@ -542,6 +546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if blocks.contains(where: { $0.text.components(separatedBy: "\n").contains(where: isCreditLine) }) { return [] }
         return blocks.compactMap { block -> ScreenOCR.Block? in
             if isControlLabelBlock(block.text) { return nil }
+            if isWeaponWheelBlock(block.text) { return nil }
             if block.bounds.minX < 0.004 || block.bounds.maxX > 0.996 { return nil }
             let lines = block.text.components(separatedBy: "\n").filter { !isReadingScrap($0, phone: phone) }
             guard !lines.isEmpty else { return nil }
@@ -598,6 +603,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if t.range(of: #"^reps?(\s+\d+\s*/\s*\d+)?\s*[^a-z0-9]*$"#, options: .regularExpression) != nil { return true }
         if t.range(of: #"^\+\s*\d+\s*reps?\b"#, options: .regularExpression) != nil { return true }
         return t.range(of: #"^\d+\s*/\s*\d+$"#, options: .regularExpression) != nil
+    }
+
+    /// Weapon-wheel labels (addendum 37): a weapon name over its
+    /// category ("HUNTING KNIFE" / "MELEE"). Transient HUD, never
+    /// reading material; live 2026-12-26 (Sat) it was claimed as the
+    /// phone and plated over the wheel.
+    static let weaponCategoryLines: Set<String> = [
+        "melee", "unarmed", "pistol", "pistols", "shotgun", "shotguns",
+        "smg", "smgs", "rifle", "rifles", "assault rifle", "sniper",
+        "sniper rifle", "lmg", "heavy", "thrown", "throwable",
+        "machine gun", "submachine gun",
+    ]
+    static func isWeaponWheelBlock(_ text: String) -> Bool {
+        let lines = text.components(separatedBy: "\n")
+            .map { cleanReadingLine($0).trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { !$0.isEmpty }
+        guard lines.count >= 2 else { return false }
+        return lines.contains { weaponCategoryLines.contains($0) }
     }
 
     /// A gameplay screen (addendum 5): a button prompt, a counter or the
@@ -4635,7 +4658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // wording changed between passes (three versions of one block).
         // A retry (addendum 3) skips a remembered failure, not a translation.
         if let cached = Self.readingCache.value(for: text), !(retryFailed && cached.isEmpty) {
-            return Self.cleanReadingTranslation(cached)
+            return Self.stripSpeakerEcho(Self.cleanReadingTranslation(cached), source: text)
         }
         // Note 0746: the work's atmosphere, characters, first-person rule,
         // tone and engine ride along with every reading translation.
@@ -4665,7 +4688,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // message ended "...dakara.\nme" in Japanese + "me", live
         // 2026-12-02 (Wed)) loses the scrap here, once, so the
         // cached value is clean too.
-        result = Self.cleanReadingTranslation(result)
+        result = Self.stripSpeakerEcho(Self.cleanReadingTranslation(result), source: text)
         logger.record("reading_engine_timing", fields: [
             "engine": prompt.engine.rawValue, "ms": Int(Date().timeIntervalSince(started) * 1000),
             "chars": text.count, "book": book])
@@ -4679,6 +4702,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     static let readingCache = ReadingTranslationCache()
+
+    /// Addendum 37: the subtitle engine echoes its few-shot dialogue
+    /// into short reading labels ("Vertical Look Sensitivity" came
+    /// back 「ルシア：おはよう。」, live 2026-12-26 (Sat)). A source
+    /// without a speaker colon loses any 「名前：」 prefix; a source
+    /// with one keeps its translation untouched.
+    static func stripSpeakerEcho(_ translation: String, source: String) -> String {
+        guard !source.contains(":"), !source.contains("：") else { return translation }
+        return translation.components(separatedBy: "\n").map { line in
+            guard let colon = line.firstIndex(of: "：") else { return line }
+            let head = line[..<colon]
+            guard head.count <= 12, !head.contains(where: { "。、！？!? ".contains($0) }) else { return line }
+            return String(line[line.index(after: colon)...])
+        }.joined(separator: "\n")
+    }
 
     /// Which blocks get an on-screen chip (note 0119). A page with 15 or
     /// more blocks (a book or magazine spread) gets none: chips there
