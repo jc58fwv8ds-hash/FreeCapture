@@ -4702,7 +4702,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Note 0746: the work's atmosphere, characters, first-person rule,
         // tone and engine ride along with every reading translation.
         // Book / magazine pages may go to Gemma (engine setting).
-        let prompt = ReadingPrompt.current().resolved(book: book)
+        // Addendum 43: so does any long prose block — a phone email
+        // (88 chars, live 2026-12-26 (Sat)) is book material wherever
+        // it sits, and Plamo flattened it and invented a speaker.
+        let prompt = ReadingPrompt.current().resolved(book: book || text.count >= 80)
         let started = Date()
         var result = await PlamoTranslator.$readingPrompt.withValue(prompt) {
             await translateReadingBlockUncached(text, priority: priority)
