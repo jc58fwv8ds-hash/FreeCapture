@@ -1215,7 +1215,10 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         latestFullSignatureStorage = full
         let quietFor = capturedAt - max(lastSubtitleTextAtStorage, inputStartedAt)
         stateLock.unlock()
-        let interval: Double = quietFor < 8 ? 0.25 : (quietFor < 20 ? 0.5 : 1.0)
+        // Addendum 41 (user request 2026-12-26 (Sat)): no idle
+        // thinning; the first line after a quiet spell waited up to
+        // a second for OCR while translation itself takes ~40 ms.
+        let interval: Double = 0.25
         if interval != loggedOCRInterval {
             loggedOCRInterval = interval
             onDiagnostic?("subtitle_ocr_interval", ["interval_s": interval,
