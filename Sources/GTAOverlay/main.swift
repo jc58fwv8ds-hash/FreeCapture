@@ -3073,7 +3073,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if Self.isBookScreen(blocks),
                    self.bookReader?.isVisible ?? false,
                    !self.autoReadShownTexts.isEmpty,
-                   Self.jaccard(texts, self.autoReadShownTexts) >= 0.35 {
+                   Self.jaccard(texts, self.autoReadShownTexts) >= 0.15 {
                     self.lastAutoReadFingerprint = fingerprint
                     self.lastReadingValidationAt = Date()
                     self.autoReadBusy = false
