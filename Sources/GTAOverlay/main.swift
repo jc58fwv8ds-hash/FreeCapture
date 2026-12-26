@@ -3093,7 +3093,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // including its health stamp (third review NEW-04).
                 guard self.inputGeneration == generation else { return }
                 self.lastScreenOCRSuccessAt = Date()
-                self.noteScreenScanForMenu(blocks)
+                self.noteScreenScanForMenu(blocks, phone: screen.phone)
                 self.logger.record("reading_auto_check",
                                    fields: ["blocks": blocks.count, "chars": totalChars])
                 // The phone (addendum 6): reconciled on every check, no
@@ -3663,7 +3663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                        fields: ["text": subtitleExcluded.joined(separator: "\n"),
                                                 "stage": "candidate"])
                 }
-                self.noteScreenScanForMenu(blocks)
+                self.noteScreenScanForMenu(blocks, phone: PhoneCues.isPhone(blocks))
                 self.instructionBusy = false
                 self.instructionBusySince = nil
                 self.revalidateReadingChips(screenFingerprint: screenFingerprint)
@@ -4051,9 +4051,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// spoken either (first version, same day 16:18).
     private var lastDenseScanFingerprint = ""
 
-    private func noteScreenScanForMenu(_ blocks: [ScreenOCR.Block]) {
+    private func noteScreenScanForMenu(_ blocks: [ScreenOCR.Block], phone: Bool = false) {
         if Self.isBookScreen(blocks) { lastBookScreenAt = Date() }
-        screenKindTracker.observe(Self.isBookScreen(blocks) ? .book : .none)
+        // Book takes precedence over phone, matching applyScreenRules's
+        // own precedence (main.swift:~289: !book guards the phone
+        // branches there too).
+        screenKindTracker.observe(Self.isBookScreen(blocks) ? .book : (phone ? .phone : .none))
         let totalChars = blocks.reduce(0) { $0 + $1.text.count }
         guard blocks.count >= 6, totalChars >= 60 else {
             lastDenseScanFingerprint = ""
@@ -4100,6 +4103,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // either slower path.
         if bookReader?.isVisible ?? false {
             if screenKindTracker.stable == .book { readingMismatchCount = 0; return }
+            readingMismatchCount = 0
+            clearReadingDisplay(reason: "screen_changed")
+            return
+        }
+        // The phone has the exact same two-authorities defect the book
+        // page had, and far more often: reconcilePhone (its own
+        // memory + bounds-drift check, addendum 10/50) is the one
+        // place that decides whether the phone display is still
+        // correct, and routinely judges it fine — unchanged messages,
+        // no drift — while this function, running independently on
+        // the faster instruction-scan cadence, counted its own
+        // mismatches against the exact-text/position fingerprint and
+        // cleared it anyway. Confirmed live across many sessions that
+        // night (e.g. session 9323D9DC, 11:57:42-11:58:57Z): phone
+        // plates cleared and were redisplayed every 2-4 s continuously
+        // for over a minute, every single "reading_auto_cleared" tagged
+        // screen_changed, while reconcilePhone's own log (reading_layout
+        // kind=phone_plates) kept reporting materially the same 1-2
+        // blocks the whole time. Addendum 10 deliberately left pixel
+        // tracking (PlateTracker, startPlateTracking) disabled for the
+        // phone — a hand-held phone's animated background (water, idle
+        // motion) gave false "content gone" pixel reads — so the kind
+        // tracker (OCR-based, not pixel-based) is the right authority
+        // here too, same as the book.
+        if !phoneShownKeys.isEmpty {
+            if screenKindTracker.stable == .phone { readingMismatchCount = 0; return }
             readingMismatchCount = 0
             clearReadingDisplay(reason: "screen_changed")
             return
