@@ -2621,6 +2621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             instructionOverlay?.orderOut(nil)
             instructionOverlayShown = false
             instructionShownText = ""
+            instructionBounds = []
         }
     }
 
@@ -3749,6 +3750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         instructionOverlay?.orderOut(nil)
                         instructionOverlayShown = false
                         instructionShownText = ""
+                        instructionBounds = []
                         logger.record("instruction_cleared", fields: [:])
                     }
                     // A prompt that left the screen while its
@@ -5512,7 +5514,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         || Self.promptCore($0).isEmpty
                 }
             }
-            readingOverlay?.show(blocks: Self.chipBlocks(rest, logger: logger), videoSize: videoSize)
+            // Addendum 58 (item 1 of the 2026-12-26 (Sat) brief, "protected
+            // zones" from the independent design proposals the user
+            // gathered that night): this window and instructionOverlay
+            // are separate ReadingOverlayWindow instances, each only
+            // avoiding ITS OWN blocks (addendum 56 stopped the common
+            // case — the SAME text shown by both — but a reading chip
+            // for unrelated nearby text could still land on top of a
+            // live button prompt, since this window never saw its
+            // bounds). instructionBounds already exists for exactly
+            // this (addendum 45 used it to lift the subtitle plate
+            // above button prompts); reading chips now avoid it too.
+            readingOverlay?.show(blocks: Self.chipBlocks(rest, logger: logger), videoSize: videoSize,
+                                 obstacles: instructionBounds)
             logger.record("reading_layout", fields: ["kind": "gameplay_chips", "blocks": results.count,
                                                      "chips": rest.count])
             return
