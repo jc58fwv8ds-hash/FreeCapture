@@ -261,21 +261,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Screen rules on the raw OCR lines, then sentence joining only where
     /// it belongs (note 0022): never on the phone (separate bubbles stay
     /// separate; a bubble's own wrapped lines are joined by phoneBlocks).
-    static func screenRulesThenJoin(_ raw: [ScreenOCR.Block], analysis: ScreenAnalysis.Result)
+    static func screenRulesThenJoin(_ raw: [ScreenOCR.Block], analysis: ScreenAnalysis.Result,
+                                    recentBook: Bool = false)
         -> (blocks: [ScreenOCR.Block], phone: Bool, system: Bool, phoneRect: CGRect?) {
-        let ruled = applyScreenRules(raw, analysis: analysis)
+        let ruled = applyScreenRules(raw, analysis: analysis, recentBook: recentBook)
         guard !ruled.phone else { return ruled }
         return (ScreenOCR.mergeSentenceBlocks(ruled.blocks), ruled.phone, ruled.system, ruled.phoneRect)
     }
 
-    static func applyScreenRules(_ blocks: [ScreenOCR.Block], analysis: ScreenAnalysis.Result)
+    /// `recentBook` (addendum 53): the debounced ScreenKindTracker's
+    /// current answer for "was this a book screen a moment ago". A
+    /// single frame where OCR drops "HIDE TEXT" (small in-world text,
+    /// common on a poster) must not fall through into the phone
+    /// heuristics below just because THIS frame's isBookScreen(blocks)
+    /// came back false — that one dropped word is exactly what made
+    /// the PILOT WANTED poster's plate flicker on and off every two
+    /// seconds (live 2026-12-26 (Sat)). Defaults to false so every
+    /// existing caller (and test) that does not pass it keeps the
+    /// original, undebounced behavior.
+    static func applyScreenRules(_ blocks: [ScreenOCR.Block], analysis: ScreenAnalysis.Result,
+                                 recentBook: Bool = false)
         -> (blocks: [ScreenOCR.Block], phone: Bool, system: Bool, phoneRect: CGRect?) {
         var kept = blocks
         var phoneRect: CGRect?
+        let book = isBookScreen(blocks) || recentBook
         // Note 2352 P0-2: the phone comes first. The image test, or else
         // the phone's own text (SEND / SCROLL / BACK, list headings) with
         // the column its text stands in.
-        if !isBookScreen(blocks), let rect = analysis.phoneRect?.insetBy(dx: -0.02, dy: -0.02) {
+        if !book, let rect = analysis.phoneRect?.insetBy(dx: -0.02, dy: -0.02) {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
             if inside.count >= 2, !inside.contains(where: { isWeaponWheelBlock($0.text) }) {
                 kept = inside; phoneRect = rect
@@ -290,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // for minutes. The image test (a bright portrait rectangle
         // standing in a scene) may still claim the phone here; a
         // column of menu text may not.
-        if phoneRect == nil, !isBookScreen(blocks), !analysis.purple, PhoneCues.isPhone(blocks), let rect = PhoneCues.estimatedRect(blocks) {
+        if phoneRect == nil, !book, !analysis.purple, PhoneCues.isPhone(blocks), let rect = PhoneCues.estimatedRect(blocks) {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
             if inside.count >= 2, !inside.contains(where: { isWeaponWheelBlock($0.text) }) {
                 kept = inside; phoneRect = rect
@@ -2838,6 +2851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         readingButton?.isEnabled = false
         readingStatus?.stringValue = "読み取り中…"
         logger.record("reading_started", fields: [:])
+        let recentBook = screenKindTracker.stable == .book
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let ocrBlocks: [ScreenOCR.Block]
@@ -2864,7 +2878,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return
             }
             // The same screen rules as the automatic read (note 2352).
-            let manualScreen = Self.screenRulesThenJoin(ocrBlocks, analysis: ScreenAnalysis.analyze(frame))
+            let manualScreen = Self.screenRulesThenJoin(ocrBlocks, analysis: ScreenAnalysis.analyze(frame),
+                                                        recentBook: recentBook)
             let blocks = Self.isBookScreen(manualScreen.blocks) ? manualScreen.blocks
                 : Self.readableBlocks(manualScreen.blocks, phone: manualScreen.phone)
             DispatchQueue.main.async {
@@ -3002,6 +3017,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // completion must be able to tell its results belong to
         // an input that is already gone (second review P1-03).
         let generation = inputGeneration
+        // Read on the main thread, like every other flag this closure
+        // captures: screenKindTracker is written from noteScreenScanForMenu
+        // on the main thread too, and this block runs on a background queue.
+        let recentBook = screenKindTracker.stable == .book
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
             let ocrBlocks: [ScreenOCR.Block]
@@ -3026,7 +3045,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // one stands in the frame; short scraps of console / store
             // screens are not auto-read.
             let analysis = ScreenAnalysis.analyze(frame)
-            let screen = Self.screenRulesThenJoin(ocrBlocks, analysis: analysis)
+            let screen = Self.screenRulesThenJoin(ocrBlocks, analysis: analysis, recentBook: recentBook)
             let blocks = screen.blocks
             let totalChars = blocks.reduce(0) { $0 + $1.text.count }
             let fingerprint = Self.screenFingerprint(blocks)
@@ -3951,6 +3970,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// view alone.
     private var lastBookScreenAt: Date = .distantPast
     private var bookScreenRecent: Bool { Date().timeIntervalSince(lastBookScreenAt) < 5 }
+    /// Addendum 53: debounced book/phone classification, fed every
+    /// scan by noteScreenScanForMenu and read by applyScreenRules's
+    /// callers so a single dropped OCR frame cannot flip a book page
+    /// into the phone heuristics (see ScreenKindTracker).
+    private let screenKindTracker = ScreenKindTracker()
 
     /// A screen full of text blocks is reading-mode territory:
     /// its lines are not live dialogue. The dialogue log's last
@@ -3975,6 +3999,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func noteScreenScanForMenu(_ blocks: [ScreenOCR.Block]) {
         if Self.isBookScreen(blocks) { lastBookScreenAt = Date() }
+        screenKindTracker.observe(Self.isBookScreen(blocks) ? .book : .none)
         let totalChars = blocks.reduce(0) { $0 + $1.text.count }
         guard blocks.count >= 6, totalChars >= 60 else {
             lastDenseScanFingerprint = ""
@@ -4000,6 +4025,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // with the phone and go when it goes. The old fingerprint test cleared
         // the phone every seven seconds as its text shifted (addendum 6).
         if plateTrackRef != nil { readingMismatchCount = 0; return }
+        // A finished book page is held by its own jaccard check in
+        // maybeAutoRead (addendum 48, 0.15 bar) against the page's actual
+        // content, which OCR noise on a long prose block survives far
+        // better than this fingerprint's exact-text/position comparison.
+        // Without this, the two gates raced on the same book page with
+        // different answers: this one hit its 14-miss bar roughly every
+        // 8 s on pure OCR jitter (live 2026-12-26 (Sat), session
+        // 7F4669B3, exactly 8.00 s eight times running) and cleared a
+        // page addendum 48's own gate considered unchanged, then never
+        // revalidated — clearReadingDisplay only reset lastAutoReadFingerprint
+        // on the panel path, not here, so the book page never came back
+        // (same-night report, 12:15:47Z-12:15:55Z). The book reader's own
+        // gate is the one source of truth for "is this book page still up".
+        if bookReader?.isVisible ?? false { readingMismatchCount = 0; return }
         lastReadingValidationAt = Date()
         let shown = !readingShownFingerprint.isEmpty
             ? readingShownFingerprint : autoReadShownFingerprint
@@ -4013,10 +4052,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // of the new screen usually lands within a few scans and
         // replaces the chips wholesale, so clearing at the old
         // two-miss threshold only bought a blank gap on every
-        // menu pan (user report, 2026-11-28 (Sat)). Six straight
-        // misses (about six seconds of scans) still bound how
-        // long a stale display can linger, and the 15-second
-        // TTL in the health tick remains the backstop.
+        // menu pan (user report, 2026-11-28 (Sat)). Fourteen straight
+        // misses (addendum 51) still bound how long a stale display
+        // can linger — about 8 s at this scan's measured cadence
+        // (session 7F4669B3, live 2026-12-26 (Sat)) — and the
+        // 15-second TTL in the health tick remains the backstop. A
+        // book page never reaches this bar at all now: see the
+        // bookReader check above.
         guard readingMismatchCount >= 14 else { return }
         readingMismatchCount = 0
         clearReadingDisplay(reason: "screen_changed")
@@ -4036,7 +4078,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if readingPanelAutoShown {
             readingPanel?.orderOut(nil)
             readingPanelAutoShown = false
-            lastAutoReadFingerprint = ""
         }
         if readingOverlayShown {
             readingOverlay?.orderOut(nil)
@@ -4044,6 +4085,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             readingOverlayShown = false
             autoReadOverlayShown = false
         }
+        // Both display paths must drop the stamp a fresh read is gated
+        // on. Scoping this to only the panel path (as it was) meant a
+        // cleared book page's fingerprint stayed in lastAutoReadFingerprint;
+        // maybeAutoRead's own "same screen as last time" check
+        // (fingerprintMatches) then saw its stale stamp still matching
+        // the unchanged screen and never re-read it — the display was
+        // gone but every later scan treated the screen as already
+        // handled, forever (live report, reading_auto_displayed at
+        // 12:15:47Z, cleared 12:15:55Z, never redisplayed despite
+        // repeated reading_auto_check / reading_auto_stable_fallback).
+        lastAutoReadFingerprint = ""
         logger.record("reading_auto_cleared", fields: ["reason": reason])
     }
 
