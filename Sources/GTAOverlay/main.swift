@@ -2929,13 +2929,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if Date().timeIntervalSince(promptSeenAt) < 3, !menuScreenActive { return }
         // Watchdog: a translation task that never finishes would wedge
         // autoReadBusy forever and freeze whatever chips are on screen.
+        // Addendum 39: 25 s abandoned a 17-block Gemma book page after
+        // 4 blocks (live 2026-12-26 (Sat)); book pages display
+        // progressively, so long is not wedged. And a watchdog cancel
+        // clears the fingerprint, or the same screen is never retried.
         if autoReadBusy, let since = autoReadBusySince,
-           Date().timeIntervalSince(since) > 25 {
+           Date().timeIntervalSince(since) > 180 {
             autoReadGeneration += 1
             autoReadTask?.cancel()
             autoReadTask = nil
             autoReadBusy = false
             autoReadBusySince = nil
+            lastAutoReadFingerprint = ""
             logger.record("reading_auto_watchdog", fields: [:])
         }
         noteScreenOCRGateAge()
