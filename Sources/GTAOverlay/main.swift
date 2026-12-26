@@ -275,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Note 2352 P0-2: the phone comes first. The image test, or else
         // the phone's own text (SEND / SCROLL / BACK, list headings) with
         // the column its text stands in.
-        if let rect = analysis.phoneRect?.insetBy(dx: -0.02, dy: -0.02) {
+        if !isBookScreen(blocks), let rect = analysis.phoneRect?.insetBy(dx: -0.02, dy: -0.02) {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
             if inside.count >= 2, !inside.contains(where: { isWeaponWheelBlock($0.text) }) {
                 kept = inside; phoneRect = rect
@@ -290,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // for minutes. The image test (a bright portrait rectangle
         // standing in a scene) may still claim the phone here; a
         // column of menu text may not.
-        if phoneRect == nil, !analysis.purple, PhoneCues.isPhone(blocks), let rect = PhoneCues.estimatedRect(blocks) {
+        if phoneRect == nil, !isBookScreen(blocks), !analysis.purple, PhoneCues.isPhone(blocks), let rect = PhoneCues.estimatedRect(blocks) {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
             if inside.count >= 2, !inside.contains(where: { isWeaponWheelBlock($0.text) }) {
                 kept = inside; phoneRect = rect
@@ -712,7 +712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Hide/show-text plus a long prose body is a book page.
         let proseChars = blocks.reduce(0) { $0 + $1.text.count }
         return (found.contains("hide text") || found.contains("show text"))
-            && proseChars >= 400
+            && proseChars >= 100
     }
 
     /// Consecutive book blocks merged into ~700-char chunks,
