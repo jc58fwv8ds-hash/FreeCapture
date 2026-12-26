@@ -59,8 +59,12 @@ struct ReadingPrompt: Sendable {
     func resolved(book: Bool) -> ReadingPrompt {
         var copy = self
         switch engine {
-        case .plamo, .gemma: break
-        case .bookGemma: copy.engine = book ? .gemma : .plamo
+        case .plamo: break
+        case .gemma, .bookGemma:
+            // Addendum 38: with the Gemma model missing from disk,
+            // every book block tried Gemma, failed, and fell back —
+            // churn that read as flicker. Resolve to Plamo up front.
+            copy.engine = (engine == .gemma || book) && GemmaEngine.isInstalled ? .gemma : .plamo
         }
         return copy
     }

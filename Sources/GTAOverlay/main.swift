@@ -5073,6 +5073,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Vietnamese tone letters) is garbage at any length, not just
         // in short fragments (session CA23E683: \u300c\u1EA0\u8cfc\u5165\u6e08\u307f\u300d on a plate).
         if PlamoTranslator.containsForeignScript(trimmed) { return true }
+        // Addendum 38: an English prose echo (the model returned the
+        // source unchanged) is not a translation. Short names without
+        // Japanese ("Rockstar Games") stay; four or more Latin words
+        // with no Japanese at all do not.
+        let hasJapanese = trimmed.unicodeScalars.contains {
+            (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value)
+        }
+        if !hasJapanese {
+            let latinWords = trimmed.split(separator: " ")
+                .filter { $0.contains(where: \.isLetter) }.count
+            if latinWords >= 4 { return true }
+        }
         guard trimmed.count <= 8 else { return false }
         var japanese = 0
         var latinRun = 0
