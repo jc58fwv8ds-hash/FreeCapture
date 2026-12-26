@@ -82,13 +82,19 @@ final class BookReaderWindow: NSPanel {
         contentView = container
     }
 
-    /// Nearly the whole preview picture (ref-misuzu-book.jpg).
+    /// The box the page is laid out against: nearly the whole preview
+    /// picture (ref-misuzu-book.jpg). The window's actual on-screen
+    /// frame may be smaller than this (see render()); layout itself
+    /// always targets the full box, so a short page is never given
+    /// extra width or a smaller column to wrap into just because the
+    /// box ends up displayed shorter.
+    private var fullBox: NSRect = .zero
+
     func align(to previewContent: NSRect) {
         let box = ReadingLayout.bookBox(in: previewContent)
-        if box != frame {
-            setFrame(box, display: true)
-            render()
-        }
+        guard box != fullBox else { return }
+        fullBox = box
+        render()
     }
 
     /// Starts a new page: the old page's text goes at once.
@@ -128,7 +134,12 @@ final class BookReaderWindow: NSPanel {
     }
 
     private func render() {
-        let size = scroll.contentSize.width > 0 ? scroll.contentSize : frame.size
+        guard fullBox.width > 0, fullBox.height > 0 else { return }
+        // Layout always targets the full box's size, never the
+        // window's current (possibly already-shrunk) frame — using
+        // frame.size here would feed a shrunk box back into the next
+        // render as a smaller box, shrinking again, forever.
+        let size = fullBox.size
         let pending = entries.count < expected
         let pages = ReadingLayout.bookPages(paragraphs: entries.map(\.translation), box: size)
         if pageIndex >= pages.count { pageIndex = 0 }
@@ -139,6 +150,27 @@ final class BookReaderWindow: NSPanel {
         pageView.layout = layout
         pageView.frame = NSRect(x: 0, y: 0, width: size.width, height: layout.neededHeight)
         pageView.needsDisplay = true
+        // Addendum 57 (item 4 of the 2026-12-26 (Sat) brief): a short
+        // page does not need "nearly the whole picture" of dark
+        // overlay. Confirmed visually (burn-in render that day): a
+        // two-paragraph poster (addendum 52 made posters book pages
+        // too) left 90%+ of the fixed-size box empty, and a two-
+        // paragraph memorial panel left the bottom 60% empty —
+        // exactly the kind of unnecessary screen coverage the same
+        // night's button-overlap report also came from. The window
+        // shrinks to the content's actual height, with a little
+        // headroom, down to a floor that still reads as a proper
+        // panel (not a sliver), and never grows past the full box a
+        // genuine multi-paragraph book still needs — the floor and
+        // headroom only shrink the box, they never let fewer columns
+        // or a smaller font be used than bookLayout already chose.
+        let minDisplayHeight = size.height * 0.22
+        let displayHeight = min(size.height, max(minDisplayHeight, layout.contentHeight + size.height * 0.02))
+        let displayFrame = NSRect(x: fullBox.minX, y: fullBox.maxY - displayHeight,
+                                  width: fullBox.width, height: displayHeight)
+        if displayFrame != frame {
+            setFrame(displayFrame, display: true)
+        }
         // The recorder burns the page on screen.
         let shown = Set(page)
         Self.mirrorLock.lock(); Self.mirroredPage = label; Self.mirrorLock.unlock()

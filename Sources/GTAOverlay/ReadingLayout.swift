@@ -38,6 +38,13 @@ enum ReadingLayout {
         let fits: Bool
         /// Height the content needs (more than the box when it does not fit).
         let neededHeight: CGFloat
+        /// The content's true height, with no floor at the box's height
+        /// (unlike neededHeight, which is "at least the box" by design
+        /// for the window's normal full-size display). Short content
+        /// that fits entirely in the left column never touches the
+        /// right one, so this is the taller of the two columns' used
+        /// height, not just the right column's.
+        let contentHeight: CGFloat
         /// "2/3" when the page is one of several (note 1035 B5).
         var pageLabel: String?
 
@@ -73,8 +80,10 @@ enum ReadingLayout {
             let rightRange = manager.glyphRange(for: right)
             let laidOut = total == 0 ? 0 : NSMaxRange(rightRange)
             let rightUsed = manager.usedRect(for: right).height
+            let leftUsed = manager.usedRect(for: left).height
             fits = laidOut >= total && rightUsed <= columnHeight + 0.5
-            neededHeight = max(box.height, padding * 2 + headerHeight + rightUsed)
+            contentHeight = padding * 2 + headerHeight + max(leftUsed, rightUsed)
+            neededHeight = max(box.height, contentHeight)
         }
 
         /// Draws into a FLIPPED context, the box's top-left at `origin`.
