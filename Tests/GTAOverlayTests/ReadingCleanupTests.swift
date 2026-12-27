@@ -605,6 +605,16 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(AppDelegate.isControlLabelBlock("SEND ×\nBACK O"))
         XCTAssertTrue(AppDelegate.isControlLabelBlock("SET DESTINATION ×"))
         XCTAssertFalse(AppDelegate.isControlLabelBlock("New messages"))
+        // Top-priority live fix: "SELECT ×" alone (the bottom-right tab
+        // selector, session CF4799BC) is a real prompt (buttonPromptAction
+        // already treats SELECT+glyph as one, addendum 8/9), not menu-
+        // traversal chrome, so it must survive into readableBlocks --
+        // while menuScreenActive starves the instruction-chip path
+        // (addendum 21), this is the only path left to translate it.
+        XCTAssertFalse(AppDelegate.isControlLabelBlock("SELECT ×"))
+        XCTAssertEqual(AppDelegate.readableBlocks([
+            ScreenOCR.Block(text: "SELECT ×", bounds: CGRect(x: 0.9, y: 0.9, width: 0.05, height: 0.02))])
+            .map(\.text), ["SELECT ×"])
         let readable = AppDelegate.readableBlocks([
             ScreenOCR.Block(text: "SCROLL B", bounds: CGRect(x: 0.9, y: 0.1, width: 0.05, height: 0.02)),
             ScreenOCR.Block(text: "Don't clog the toilet", bounds: CGRect(x: 0.4, y: 0.5, width: 0.1, height: 0.02)),

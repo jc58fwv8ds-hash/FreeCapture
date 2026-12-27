@@ -790,6 +790,19 @@ final class PlamoTranslator {
             .trimmingCharacters(in: .whitespacesAndNewlines), !translation.isEmpty else {
             throw TranslationError.emptyTranslation
         }
+        // A long message (a letter, a phone text) hit the generation cap
+        // mid-sentence and the server's own stop signal
+        // (`finish_reason: "length"`) was decoded and silently discarded
+        // -- the cut-off text reached the overlay as if it were the whole
+        // translation, with nothing to retry it (live report: long
+        // messages reading as if the translation stopped partway
+        // through). One retry at double the budget, capped at 4x the
+        // caller's own cap so a genuinely runaway generation still ends.
+        if decoded.choices.first?.finishReason == "length", maxTokens < 4096 {
+            onDiagnostic?("translation_truncated_retry",
+                          ["chars": text.count, "max_tokens": maxTokens])
+            return try await requestTranslation(text, maxTokens: maxTokens * 2)
+        }
         // The previous line's translation echoed back for a different
         // line: ask again without it.
         if let previous = Self.previousSubtitle, prompt == nil, text != previous.source,
@@ -1188,6 +1201,8 @@ private struct ChatResponse: Decodable {
     struct Choice: Decodable {
         struct Message: Decodable { let content: String? }
         let message: Message
+        let finishReason: String?
+        enum CodingKeys: String, CodingKey { case message, finishReason = "finish_reason" }
     }
     let choices: [Choice]
 }

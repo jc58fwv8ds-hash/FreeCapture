@@ -164,7 +164,12 @@ final class GemmaEngine {
     }
 
     private struct Response: Decodable {
-        struct Choice: Decodable { struct Message: Decodable { let content: String? }; let message: Message }
+        struct Choice: Decodable {
+            struct Message: Decodable { let content: String? }
+            let message: Message
+            let finishReason: String?
+            enum CodingKeys: String, CodingKey { case message, finishReason = "finish_reason" }
+        }
         let choices: [Choice]
     }
 
@@ -188,6 +193,15 @@ final class GemmaEngine {
         guard let content = decoded.choices.first?.message.content else { throw TranslationError.emptyTranslation }
         let cleaned = Self.stripThinking(content).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { throw TranslationError.emptyTranslation }
+        // Same gap as PlamoTranslator.requestTranslation: a book/magazine
+        // paragraph long enough to hit maxTokens stopped mid-sentence and
+        // finish_reason was never read, so the cut text was returned as
+        // if it were complete. One retry at double the budget.
+        if decoded.choices.first?.finishReason == "length", maxTokens < 4096 {
+            onDiagnostic?("translation_truncated_retry",
+                          ["chars": text.count, "max_tokens": maxTokens])
+            return try await translate(text, system: system, maxTokens: maxTokens * 2)
+        }
         return cleaned
     }
 

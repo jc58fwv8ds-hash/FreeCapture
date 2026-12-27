@@ -863,6 +863,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// A block that is only screen controls (note 2352 P1-8): SCROLL, SEND,
     /// BACK, EXIT and the like, with or without their button glyphs.
     static func isControlLabelBlock(_ text: String) -> Bool {
+        // A real button prompt ("SELECT ×" alone, the bottom-right tab
+        // selector) is not disposable chrome even though its only word
+        // is a navigation label -- buttonPromptAction already knows the
+        // difference (addendum 8/9: SELECT/EXIT/BACK next to a real
+        // glyph are prompts, not menu traversal). This block is exactly
+        // what the reading display must carry while the instruction-chip
+        // path is starved by the menu gate (addendum 21); dropping it
+        // here left it translated by neither path (live: instruction_
+        // skipped_menu fired for 18s with no reading_block_translated to
+        // follow, session CF4799BC 2026-12-27 04:37:42-04:38:00,
+        // candidate "SELECT ×\nCOSMETICS").
+        let rawLines = text.components(separatedBy: "\n")
+        if rawLines.contains(where: { buttonPromptAction($0, standalone: rawLines.count == 1) != nil }) {
+            return false
+        }
         let lines = text.components(separatedBy: "\n").map { line -> String in
             line.lowercased().split(separator: " ")
                 .filter { token in
