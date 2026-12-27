@@ -1001,6 +1001,8 @@ final class ReadingCleanupTests: XCTestCase {
         app.readingShownFingerprint = "fingerprint"
         app.autoReadShownFingerprint = "auto-fingerprint"
         app.messageCardShownKey = "card-key"
+        app.messageCardShownResults = [(source: "Donnie", translation: "ドニー",
+                                        bounds: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.05))]
         app.phoneShownKeys = ["phone-key"]
         app.phoneShownBounds = ["phone-key": CGRect(x: 0, y: 0, width: 1, height: 1)]
         app.readingPanelAutoShown = true
@@ -1013,11 +1015,43 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(app.readingShownFingerprint, "")
         XCTAssertEqual(app.autoReadShownFingerprint, "")
         XCTAssertEqual(app.messageCardShownKey, "")
+        XCTAssertTrue(app.messageCardShownResults.isEmpty)
         XCTAssertTrue(app.phoneShownKeys.isEmpty)
         XCTAssertTrue(app.phoneShownBounds.isEmpty)
         XCTAssertFalse(app.readingPanelAutoShown)
         XCTAssertFalse(app.readingOverlayShown)
         XCTAssertFalse(app.autoReadOverlayShown)
         XCTAssertEqual(app.lastAutoReadFingerprint, "")
+    }
+
+    /// Addendum 76 (display-lane audit): handleMessageCard's `if key ==
+    /// messageCardShownKey { return }` compared the body key only and
+    /// discarded the candidate's current bounds — the same bug class as
+    /// addendum 68's instruction-chip fix, just on the message-card path.
+    /// A card riding a cutscene camera (its key stable, its header+body
+    /// bounds both sliding) never redrew. The fix reuses
+    /// `refreshedInstructionBlocks` (already exercised for the
+    /// instruction-chip shape above) against the card's header+body pair;
+    /// this pins that the same math holds for that two-block shape.
+    func testAddendum76MessageCardDriftDetected() throws {
+        let shown = [(source: "Donnie", translation: "ドニー",
+                      bounds: CGRect(x: 0.10, y: 0.80, width: 0.08, height: 0.03)),
+                     (source: "cy is andy just ask for", translation: "手伝って",
+                      bounds: CGRect(x: 0.10, y: 0.84, width: 0.30, height: 0.03))]
+
+        // OCR jitter under tolerance: not drift.
+        let jittered = [(text: "Donnie", bounds: CGRect(x: 0.101, y: 0.801, width: 0.081, height: 0.03)),
+                         (text: "cy is andy just ask for",
+                          bounds: CGRect(x: 0.101, y: 0.841, width: 0.301, height: 0.03))]
+        XCTAssertFalse(AppDelegate.refreshedInstructionBlocks(shown: shown, candidates: jittered).drifted)
+
+        // The card rode the camera: both blocks moved past the tolerance.
+        let moved = [(text: "Donnie", bounds: CGRect(x: 0.25, y: 0.80, width: 0.08, height: 0.03)),
+                     (text: "cy is andy just ask for",
+                      bounds: CGRect(x: 0.25, y: 0.84, width: 0.30, height: 0.03))]
+        let driftedCase = AppDelegate.refreshedInstructionBlocks(shown: shown, candidates: moved)
+        XCTAssertTrue(driftedCase.drifted)
+        XCTAssertEqual(driftedCase.blocks.map(\.bounds), moved.map(\.bounds))
+        XCTAssertEqual(driftedCase.blocks.map(\.translation), ["ドニー", "手伝って"])
     }
 }

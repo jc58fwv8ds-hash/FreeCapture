@@ -4301,6 +4301,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Addendum 19: the floating message card currently plated, if any
     /// (normalized body key), plus its two-sighting stability state.
     var messageCardShownKey = ""
+    /// Addendum 76 (display-lane audit): the header/body blocks the
+    /// message card is currently plated with, so a drift check has
+    /// something to compare the live candidate against (see
+    /// `handleMessageCard`'s use of `refreshedInstructionBlocks`).
+    var messageCardShownResults: [(source: String, translation: String, bounds: CGRect)] = []
     private var messageCardCandidateKey = ""
     private var messageCardCandidateCount = 0
     private var messageCardBusy = false
@@ -4481,6 +4486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         readingShownFingerprint = ""
         autoReadShownFingerprint = ""
         messageCardShownKey = ""
+        messageCardShownResults = []
         // A cleared phone display must be showable again while the
         // phone is still up (addendum 10).
         phoneShownKeys = []
@@ -5757,7 +5763,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         let key = ReadingTranslationCache.key(blocks[1].text)
-        if key == messageCardShownKey { return }
+        if key == messageCardShownKey {
+            // Addendum 76 (display-lane audit): same bug class as addendum
+            // 68's instruction-chip fix — this early return compared the
+            // body key only and discarded the candidate's current bounds,
+            // so a message card whose text stayed stable while its
+            // position moved (the card rides a cutscene camera) never
+            // redrew, unlike phone plates (addendum 10), menu cover
+            // plates (addendum 65), and instruction chips (addendum 68),
+            // which all already got this drift correction.
+            let refreshed = Self.refreshedInstructionBlocks(
+                shown: messageCardShownResults,
+                candidates: blocks.map { (text: $0.text, bounds: $0.bounds) })
+            if refreshed.drifted {
+                presentReading(refreshed.blocks, videoSize: videoSize)
+                messageCardShownResults = refreshed.blocks
+                logger.record("message_card_redrifted", fields: ["blocks": refreshed.blocks.count])
+            }
+            return
+        }
         guard !menuScreenActive, phoneShownKeys.isEmpty, !messageCardBusy else { return }
         // Do not stomp another reading display (a menu, the phone, a
         // book); a card yields to whatever is already up, and a new
@@ -5797,6 +5821,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.autoReadShownTexts = Set(blocks.map { $0.text.lowercased() })
                 self.lastReadingValidationAt = Date()
                 self.messageCardShownKey = key
+                self.messageCardShownResults = results
                 self.messageCardCandidateKey = ""
                 self.messageCardCandidateCount = 0
                 self.logger.record("message_card_displayed",
@@ -5876,6 +5901,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         readingShownFingerprint = ""
         autoReadShownFingerprint = ""
         messageCardShownKey = ""
+        messageCardShownResults = []
         logger.record("reading_plates_cleared", fields: ["reason": reason, "mad": Int(mad)])
     }
 
