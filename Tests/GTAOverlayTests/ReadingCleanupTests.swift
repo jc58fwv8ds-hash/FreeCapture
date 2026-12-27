@@ -310,6 +310,40 @@ final class ReadingCleanupTests: XCTestCase {
                        ["Gellhorn's missing tourists", "A different line entirely"])
     }
 
+    /// display-core-inventory.md §9.2 H1: the manual read (translateScreen)
+    /// now runs dedupedBlocks(readableBlocks(...)) same as the auto-read
+    /// sweep, so the same overlapping-box OCR duplicate that maybeAutoRead
+    /// already collapsed is collapsed here too.
+    func testManualReadDedupDropsOverlappingDuplicateLine() {
+        let blocks = [ScreenOCR.Block(text: "Collect the cash", bounds: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.05)),
+                      ScreenOCR.Block(text: "Collect the cash", bounds: CGRect(x: 0.102, y: 0.1, width: 0.2, height: 0.05))]
+        let deduped = AppDelegate.dedupedBlocks(AppDelegate.readableBlocks(blocks, phone: false))
+        XCTAssertEqual(deduped.map(\.text), ["Collect the cash"])
+    }
+
+    /// Two genuinely different lines on the same manual-read screen both
+    /// survive dedupedBlocks — only identical cleaned text collapses.
+    func testManualReadDedupKeepsDistinctLines() {
+        let blocks = [ScreenOCR.Block(text: "Collect the cash", bounds: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.05)),
+                      ScreenOCR.Block(text: "Drive to the drop-off", bounds: CGRect(x: 0.1, y: 0.3, width: 0.2, height: 0.05))]
+        let deduped = AppDelegate.dedupedBlocks(AppDelegate.readableBlocks(blocks, phone: false))
+        XCTAssertEqual(deduped.map(\.text), ["Collect the cash", "Drive to the drop-off"])
+    }
+
+    /// Path-specific retention condition for the manual read's phone
+    /// branch: readableBlocks(phone: true) keeps a cut preview line ("...",
+    /// over four words) that phone: false would drop as a scrap — dedup
+    /// must not interfere with that distinction, and two different
+    /// previews that both end in "..." must not be collapsed into one just
+    /// because they share a suffix.
+    func testManualReadDedupPreservesPhonePreviewDistinction() {
+        let blocks = [ScreenOCR.Block(text: "Hey are you still coming by later...", bounds: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.05)),
+                      ScreenOCR.Block(text: "Don't forget to bring the keys...", bounds: CGRect(x: 0.1, y: 0.3, width: 0.3, height: 0.05))]
+        let deduped = AppDelegate.dedupedBlocks(AppDelegate.readableBlocks(blocks, phone: true))
+        XCTAssertEqual(deduped.map(\.text), ["Hey are you still coming by later...",
+                                             "Don't forget to bring the keys..."])
+    }
+
     /// Emergency fix 2: a proper noun already fixed in reading-terms.json
     /// ("gellhorn" -> "ゲルホーン") still came back with a garbled spelling
     /// ("ゲルホ恩") when the model retranslated the same term later in a

@@ -3211,8 +3211,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // The same screen rules as the automatic read (note 2352).
             let manualScreen = Self.screenRulesThenJoin(ocrBlocks, analysis: ScreenAnalysis.analyze(frame),
                                                         recentBook: recentBook)
-            let blocks = Self.isBookScreen(manualScreen.blocks) ? manualScreen.blocks
-                : Self.readableBlocks(manualScreen.blocks, phone: manualScreen.phone)
+            // Note (display-core-inventory.md §9.2 H1): the auto-read sweep
+            // (maybeAutoRead) already runs its selected blocks through
+            // dedupedBlocks before translation, dropping Vision's duplicate
+            // overlapping-box OCR of the same line. This manual read built
+            // its block list the same way but never did — a manual press on
+            // a screen with that OCR artifact showed the line twice (a
+            // short sentence split "two patterns, left and right" in book
+            // mode, or a repeated plate/chip elsewhere). No downstream step
+            // here removes same-text duplicates by content: CoverPlates and
+            // PhonePlates only skip a candidate whose bounds overlap one
+            // already placed, which a non-overlapping duplicate box slips
+            // past, and the gameplay chip view (ReadingLabelsView) draws
+            // every item it is given with no content-based filtering at
+            // all.
+            let blocks = Self.dedupedBlocks(Self.isBookScreen(manualScreen.blocks) ? manualScreen.blocks
+                : Self.readableBlocks(manualScreen.blocks, phone: manualScreen.phone))
             DispatchQueue.main.async {
                 guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
                 // The success stamp belongs to the input that

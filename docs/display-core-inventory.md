@@ -482,6 +482,17 @@ addendum 58の意図（ReadingOverlay.swift:59-64のコメント、main.swift:61
 生OCRテキストが完全一致かどうかを、そのときの診断ログ（`reading_block_translated`等、source欄）で確認する。
 完全一致ならH2も棄却（別の原因）、微妙に異なればH2が確定。
 
+**配線結果（2026-12-28 07:35、コード変更あり、実画面未確認）**: 手動読み取り`translateScreen`
+（main.swift:3214、現行行番号）に`dedupedBlocks`を配線した——下流の`CoverPlates.layout`/`PhonePlates`は
+bounds重なりでしかスキップ判定せず、`ReadingLabelsView.show(blocks:)`はテキストでの重複排除を一切しない
+ことを確認済みで、配線前後の意味は自動読み取りと揃う（境界テスト3件: 完全一致重複の除去/異なる文の保持/
+phoneモードのプレビュー行区別、Tests/GTAOverlayTests/ReadingCleanupTests.swift）。指示チップ`scanForInstruction`
+（main.swift:3911起点）には**配線していない**——`blocks`から`topBlocks`/`bottomBlocks`/`promptBlocks`/
+`choiceBlocks`/`cardBlocks`の5つが別々の位置/形状基準で派生し、カテゴリ間はbounds重なりで排他しているが
+同一カテゴリ内の短い定型文（"SELECT"/"BACK"等の操作ヒント）が画面上の別要素として正当に繰り返される
+ケースと、Vision重複ボックスによる非正当な繰り返しを`cleanReadingLine`のテキスト一致だけでは区別できない
+と判断し、誤って正当なブロックを落とすリスクを取らなかった。実画面での左右重複再現確認はまだ行っていない。
+
 ### 9.3 PUT BACK未訳
 
 **前提（今回確認済み、読み取りのみ）**: `data/reading-terms.json:1040`に`"put back": "戻す"`は既に存在し、
