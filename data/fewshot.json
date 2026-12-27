@@ -842,5 +842,15 @@
     "user": "Criminal: Mira mamaguevo, I've been doing plates all fucking day.",
     "assistant": "犯罪者：聞けクソ野郎、一日中ナンバープレートを捌いてたんだよ。",
     "note": "session-5D64C603 live 2026-12-27 (20:40 JST以降window, id 103): 窃盗車のナンバープレート交換作業の意味の\"doing plates\"が「皿洗い」と誤訳された。同session内でplates→皿への誤訳が2件出たため型として採録"
+  },
+  {
+    "user": "Criminal: No one touching our shit!",
+    "assistant": "犯罪者：誰も俺たちの物に触るな！",
+    "note": "session-5D64C603 live 2026-12-27 (20:40 JST以降window, id 184): 「俺たちの物／荷物」の意味の\"our shit\"が「俺たちのケツ」（尻の意味）と誤訳された"
+  },
+  {
+    "user": "Criminal: Coño de tu madre, don't even fucking think about it!",
+    "assistant": "犯罪者：くそったれが、考えるんじゃねえぞ！",
+    "note": "session-5D64C603 live 2026-12-27 (20:40 JST以降window, id 185): スペイン語の罵倒表現\"coño de tu madre\"が文字通り「お前の母親の鼻の穴」と直訳され、罵倒の意味が通らなくなっていた"
   }
 ]
