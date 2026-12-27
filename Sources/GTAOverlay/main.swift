@@ -5276,8 +5276,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // is a narrower window of unaccounted Plamo traffic than
         // before, not a new one.
         if whole {
+            // Speed pass (2026-12-27): reading_engine_timing's "ms" starts
+            // before this acquire, so under memory-pressure throttling
+            // (MemoryPressure/GemmaTierDebouncer above) its long tail was
+            // unexplained — a 9430ms sample that session could have been
+            // model latency or queue wait with no way to tell apart. Logged
+            // separately so the next concurrency change can be judged
+            // against real wait-vs-inference numbers instead of a guess.
+            let waitStart = Date()
             await gemmaBookGate.acquire()
+            let waitMs = Int(Date().timeIntervalSince(waitStart) * 1000)
             defer { Task { await gemmaBookGate.release() } }
+            logger.record("gemma_gate_wait", fields: ["ms": waitMs, "chars": text.count])
             return try? await translator.translate(text, maxTokens: maxTokens, whole: true)
         }
         guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
