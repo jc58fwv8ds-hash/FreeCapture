@@ -335,11 +335,11 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 推測でのコード変更は行わなかった。
 - 実装（コード変更）そのものは本ドキュメントの範囲外。Phase 2 はあくまで設計として記録し、適用は別途の合意を要する。
 
-## 8. Phase 2 実装スライス分解（2026-12-27 23:05、2026-12-28 スライス4まで適用済み）
+## 8. Phase 2 実装スライス分解（2026-12-27 23:05、2026-12-28 スライス5まで適用済み）
 
 §6 の設計を、1コミットずつ安全に入れられる8スライスに分解する。スライス1・2（型定義／coordinatorの器、2026-12-28
 時点でHEAD d5c81db）、スライス3（指示レーンのクリア統合）、スライス4（読む/メニュー/電話/本レーンの
-`clearReadingDisplay`へのcoordinator連携追加、本追補）まで適用済み。スライス5（`clearPlates`統合）以降は未着手。
+`clearReadingDisplay`へのcoordinator連携追加）、スライス5（`clearPlates`統合、本追補）まで適用済み。スライス6以降は未着手。
 
 ### 8.0 分解方針
 
@@ -362,7 +362,7 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 | 2 | `DisplayCoordinator`の器を追加。`clear(_:reason:)`/`isStillValid(_:against:)`のシグネチャだけ用意し、中身は未実装(`fatalError`等ではなくno-op)。AppDelegateにプロパティとして持たせるが、どのメソッドからも呼ばない | 新規型のみ | +50〜80 | 同上。配線が無いので挙動に触れない |
 | 3 | **適用済み（2026-12-28）**。指示レーン（§3.3の4箇所）のクリアを`AppDelegate.clearInstructionLane(reason:)`経由（内部で`displayCoordinator.clear(.instructionChip, reason:)`も呼ぶ）に置き換え。当初案の「`DisplayCoordinator`が指示4〜7変数そのものを持つ」形ではなく、変数はAppDelegate側に残したまま単一リセット関数に集約する形になった（coordinatorはAppDelegateの参照を持たないため、変数そのものの移動は後続スライスの範囲） | `handleInstructionCandidate`空候補分岐、`healthTick`指示TTL、`hideAllOverlays`、`stopInput` の4箇所＋新規`AppDelegate.clearInstructionLane`＋`DisplayCoordinator.clear`実装 | 実績: 4箇所の手書き部分を関数呼び出しに置換、`clearInstructionLane`本体+約20行、`DisplayCoordinator.clear`実装+約10行 | 新規回帰テスト`testDisplayCoreSlice3ClearInstructionLaneResetsAllStamps`/`...IsIdempotentWhenNothingActive`（ReadingCleanupTests.swift）＋`DisplayCoordinatorTests.swift`（世代カウンタ・スロット独立性）。`swift build`／`swift test`全件（127実行/19 skip/0 failure）確認済み。実画面は未確認（「直した」とは言わない） |
 | 4 | **適用済み（2026-12-28）**。読む/メニュー/電話/本レーンの正規クリアを統合（`clearReadingDisplay`のみ、`clearPlates`は次に分離） | `clearReadingDisplay`(main.swift:4580) | 実績: 関数末尾に`displayCoordinator.clear`呼び出し4行＋コメント。呼び出し側8箇所は無変更（再点検の結果、全箇所が既に関数を直接呼ぶのみで手書き重複なし、スライス3のような食い違いは無かった） | 新規回帰テスト`testDisplayCoreSlice4ClearReadingDisplayAdvancesCoordinatorSlots`（ReadingCleanupTests.swift、gameplayChips/phonePlates/messageCard/bookの4スロットが世代前進し`menuCover`は不変なことを確認）。`swift build`／`swift test`全件（128実行/19 skip/0 failure）確認済み。実画面は未確認 |
-| 5 | `clearPlates`（`PlateTracker`の呼び出し自体はコード上に残るが、唯一の起動経路`startPlateTracking`がmain.swiftのどこからも呼ばれておらず到達不能＝実質dead code）も同じ経路に統合し、重複実装を解消 | `clearPlates`(main.swift:5977) | +10〜20（スライス4の器を再利用するだけ） | `clearPlates`自体は`trackPlatesTick`(main.swift:5596)から呼ばれる関数として存在するが、`startPlateTracking`の呼び出し元が無いため`trackPlatesTick`ごと到達不能。ビルドが通ること＋既存の無関係テストが崩れないことのみ確認すればよい（実動作への影響がそもそも無い） |
+| 5 | **適用済み（2026-12-28）**。`clearPlates`（`PlateTracker`の呼び出し自体はコード上に残るが、唯一の起動経路`startPlateTracking`がmain.swiftのどこからも呼ばれておらず到達不能＝実質dead code、再点検でも呼び出し元ゼロを確認）も同じ経路に統合し、重複実装を解消 | `clearPlates`(main.swift:6012) | 実績: 関数末尾に`displayCoordinator.clear`呼び出し5行＋コメント（`clearReadingDisplay`と異なり`menuShownBounds`も触るため`menuCover`を含む5スロット全て） | `startPlateTracking`の呼び出し元がmain.swift全体に無いことを`grep`で再確認（定義行と自己言及コメントのみ）。到達不能のためdedicatedな新規テストは追加せず、`swift build`／`swift test`全件（134実行/19 skip/0 failure、速度担当側の並走コミットで母数が128→134に増加、本スライス自体は新規テスト非追加）で既存テストの無回帰のみ確認。実画面は未確認 |
 | 6 | ドリフト補正の一本化（§6.7）: 電話・メニューのインライン実装を`refreshedInstructionBlocks`系の共有関数に載せ替え | `reconcilePhone`内インライン比較(main.swift:5734-5851付近)、`maybeAutoRead`内インライン比較(メニュー分岐) | 置き換えで正味-20〜-30（共有関数呼び出しに差し替え） | 既存の電話/メニュードリフトテストがあれば流用、無ければ座標を0.012/0.02の境界値で動かす新規テスト。**実画面A/B**が必要（閾値は同じでも実装経路が変わるため、挙動が変わっていないことを目で確認してからのみ「直った」と言える） |
 | 7 | 有効性判定（§6.6）の5判定を`DisplayCoordinator`に**戦略として登録するが、まだ置き換えない**——既存の5判定はそのまま動かし、coordinator側の戦略結果をログだけに出して並走比較する | `revalidateReadingChips`(4463)、`maybeAutoRead`継続判定、`reconcilePhone`/`reconcileMenu`のドリフト判定、`healthTick`TTL、`screenKindTracker` の各呼び出し箇所に1行ずつログ追加 | +30〜40（ログのみ、分岐の置き換えなし） | `swift test`全件＋診断ログで「既存判定とcoordinator判定が食い違うフレーム」が実際に0件(または§3.2が記録した実例と同じ条件でのみ食い違う)ことを数回分のセッションログで確認してから、次のスライスで初めて置き換えを検討する |
 | 8 | ウィンドウ占有の明示化（§6.8）: `currentOwner(of:)`を追加し、`presentReading`/`handleMessageCard`/`showPhone`/`addPlates`が`readingOverlay`/`instructionOverlay`を使う前に申告する形に変更 | `presentReading`(6042)、`handleMessageCard`(5851)、`showPhone`(5925)、`addPlates`(5625) | +20〜30 | 新規テスト（2つのスロットが同一ティックで同じウィンドウを申告したら片方が検出されることをassert）＋実画面（§7で見つかった「地元の安全」とは別件なので、ここでは二重表示の“所有権”面だけを見る） |

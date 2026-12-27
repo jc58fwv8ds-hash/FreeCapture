@@ -6032,6 +6032,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         messageCardShownKey = ""
         messageCardShownResults = []
         logger.record("reading_plates_cleared", fields: ["reason": reason, "mad": Int(mad)])
+        // Display-core Phase 2 slice 5 (docs/display-core-inventory.md §8):
+        // same coordinator mirroring as slice 4's clearReadingDisplay, but
+        // unlike that function this one also clears menuShownBounds above,
+        // so menuCover is included here (not excluded, as it is in
+        // clearReadingDisplay). This path is unreachable today (nothing
+        // calls startPlateTracking), so the addition has no behavioral
+        // effect — it only keeps the coordinator's bookkeeping consistent
+        // with this function's own stamp resets in case pixel tracking is
+        // ever reactivated.
+        displayCoordinator.clear(.readingContent(.gameplayChips), reason: reason)
+        displayCoordinator.clear(.readingContent(.phonePlates), reason: reason)
+        displayCoordinator.clear(.readingContent(.menuCover), reason: reason)
+        displayCoordinator.clear(.readingContent(.messageCard), reason: reason)
+        displayCoordinator.clear(.readingContent(.book), reason: reason)
     }
 
     /// Addendum 25: fragmentary machine output (\u300c\u8abf\u6574 DE\u300d on the
