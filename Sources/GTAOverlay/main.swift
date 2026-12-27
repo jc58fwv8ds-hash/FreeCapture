@@ -1643,7 +1643,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.logger.record("menu_gate_dialogue_passed", seconds: seconds,
                                        fields: ["text": changed])
                 }
-                if (self.menuScreenActive || self.bookScreenRecent), !(Self.looksLikeDialogue(changed) || Self.looksLikeLiveSentence(changed)) {
+                if (self.menuScreenActive || self.bookScreenRecent), !self.phoneScreenRecent,
+                   !(Self.looksLikeDialogue(changed) || Self.looksLikeLiveSentence(changed)) {
                     // A text-dense screen (menu, map, dialogue
                     // log) is reading-mode territory: its lines
                     // are not live dialogue. Dropping the job
@@ -1652,6 +1653,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // phantom job from aborting the menu's own
                     // auto read (user report with photo,
                     // 2026-11-28 (Sat)).
+                    // Display-lane audit (2026-12-27): !phoneScreenRecent
+                    // joined this guard the same way it already guards the
+                    // auto-read clear a few lines down (addendum 42). The
+                    // menu gate arms on any dense, static screen, phone
+                    // included (comment above), and the dialogue/
+                    // live-sentence exemption above only catches a
+                    // colon-labelled or 5+-word caption — a short video
+                    // caption on the phone ("Yeah.", "lol true") is
+                    // neither, so it was silently swallowed here as
+                    // "menu text" and never reached the subtitle
+                    // translator at all, the same root cause addendum 42
+                    // already fixed for auto-read's own clear.
                     self.logger.record("subtitle_menu_suppressed", seconds: seconds,
                                        fields: ["text": changed])
                 } else if self.collectionMode {
@@ -3715,6 +3728,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 .joined(separator: "\n")
                             self.readingMismatchCount = 0
                             self.autoReadMismatchCount = 0
+                            // Display-lane audit (2026-12-27): every other
+                            // display path (showPhone, handleMessageCard,
+                            // reconcilePhone) stamps lastReadingValidationAt
+                            // at the moment it displays; this one, the main
+                            // auto-read/book completion, never did. The
+                            // 15 s TTL in healthTick measures staleness from
+                            // that stamp, so a slow translation (the Gemma
+                            // queue/model latency this same completion just
+                            // waited out) ate straight into the TTL window
+                            // before the page ever appeared — confirmed live
+                            // (session D14651AA, 2026-12-27): a book page
+                            // that took 6 s to translate displayed at
+                            // 10:45:04 and was TTL-cleared at 10:45:06, two
+                            // scans later, because the stamp was already
+                            // 15+ s stale by the time this ran. Stamping it
+                            // here means the TTL clock starts from the
+                            // actual display, like every other lane.
+                            self.lastReadingValidationAt = Date()
                             self.logger.record("reading_overlay_displayed",
                                                fields: ["blocks": results.count, "manual": false])
                             self.readingStatus?.stringValue =
