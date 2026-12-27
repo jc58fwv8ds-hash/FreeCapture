@@ -381,17 +381,52 @@ final class PlamoTranslator {
     /// A speaker label at the start of a line ("Local: ...", also after a
     /// "- " marker). Same shape as the display side's label parsing; kept
     /// here too so the translator can act on it before a request goes out.
-    private static func leadingSpeakerLabel(of line: String) -> (prefix: String, label: String, content: String)? {
+    static func leadingSpeakerLabel(of line: String) -> (prefix: String, label: String, content: String)? {
         var text = line
         var prefix = ""
         if text.hasPrefix("- ") { prefix = "- "; text = String(text.dropFirst(2)) }
         guard let colon = text.range(of: ": ") else { return nil }
-        let label = String(text[text.startIndex..<colon.lowerBound])
+        let label = String(text[text.startIndex..<colon.lowerBound]).trimmingCharacters(in: .whitespaces)
         if label.lowercased() == "in spanish" { return nil }
         guard !label.isEmpty, label.count <= 24,
               label.range(of: #"^[A-Za-z0-9][A-Za-z0-9 .'-]*$"#, options: .regularExpression) != nil
         else { return nil }
         return (prefix, label, String(text[colon.upperBound...]))
+    }
+
+    /// Pulls every unnamed-speaker-labelled line's label off the front,
+    /// keyed by line index, so the lines below can translate the
+    /// dialogue alone. Pure and side-effect-free: exposed for unit
+    /// testing without a live server (the per-request stripping in
+    /// `translate` needs the Plamo server, but the stripping decision
+    /// itself does not).
+    static func stripUnnamedSpeakerLabels(from text: String) -> (strippedText: String, labels: [Int: (prefix: String, label: String)]) {
+        let rawLines = text.components(separatedBy: "\n")
+        var strippedLabels: [Int: (prefix: String, label: String)] = [:]
+        var strippedLines = rawLines
+        for index in rawLines.indices {
+            guard let found = Self.leadingSpeakerLabel(of: rawLines[index]),
+                  Self.knownSpeakers[found.label] == nil else { continue }
+            strippedLabels[index] = (found.prefix, found.label)
+            strippedLines[index] = found.content
+        }
+        return (strippedLines.joined(separator: "\n"), strippedLabels)
+    }
+
+    /// Puts labels stripped by `stripUnnamedSpeakerLabels` back in front
+    /// of the matching translated line. If the translated text doesn't
+    /// have the same number of lines as the original (the model merged
+    /// or split lines), restoring by index could put a label on the
+    /// wrong line, so this deliberately gives up and returns the
+    /// translation with no labels at all rather than guess.
+    static func restoreUnnamedSpeakerLabels(translated: String, rawLineCount: Int,
+                                             labels: [Int: (prefix: String, label: String)]) -> String {
+        var outLines = translated.components(separatedBy: "\n")
+        guard outLines.count == rawLineCount else { return translated }
+        for (index, found) in labels {
+            outLines[index] = found.prefix + found.label + "：" + outLines[index]
+        }
+        return outLines.joined(separator: "\n")
     }
 
     func translate(_ text: String, maxTokens: Int = 256, whole: Bool = false) async throws -> String {
@@ -410,24 +445,12 @@ final class PlamoTranslator {
         // An unnamed label is stripped before the request and put back
         // verbatim after, so the model only ever has to translate the
         // dialogue itself -- never a label it might mistake for content.
-        let rawLines = text.components(separatedBy: "\n")
-        var strippedLabels: [Int: (prefix: String, label: String)] = [:]
-        var strippedLines = rawLines
-        for index in rawLines.indices {
-            guard let found = Self.leadingSpeakerLabel(of: rawLines[index]),
-                  Self.knownSpeakers[found.label] == nil else { continue }
-            strippedLabels[index] = (found.prefix, found.label)
-            strippedLines[index] = found.content
-        }
+        let (strippedText, strippedLabels) = Self.stripUnnamedSpeakerLabels(from: text)
         if !strippedLabels.isEmpty {
-            let translated = try await translate(strippedLines.joined(separator: "\n"),
-                                                   maxTokens: maxTokens, whole: whole)
-            var outLines = translated.components(separatedBy: "\n")
-            guard outLines.count == rawLines.count else { return translated }
-            for (index, found) in strippedLabels {
-                outLines[index] = found.prefix + found.label + "：" + outLines[index]
-            }
-            return outLines.joined(separator: "\n")
+            let translated = try await translate(strippedText, maxTokens: maxTokens, whole: whole)
+            let rawLineCount = text.components(separatedBy: "\n").count
+            return Self.restoreUnnamedSpeakerLabels(translated: translated, rawLineCount: rawLineCount,
+                                                      labels: strippedLabels)
         }
         let inputLines = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
