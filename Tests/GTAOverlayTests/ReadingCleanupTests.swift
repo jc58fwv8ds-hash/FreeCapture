@@ -980,4 +980,44 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(missingCase.drifted)
         XCTAssertEqual(missingCase.blocks.map(\.bounds), shown.map(\.bounds))
     }
+
+    /// Addendum 75: scanForInstruction's auto-read-empty branch used to
+    /// be a hand-duplicated copy of clearReadingDisplay that only reset
+    /// two of its stamps (autoReadShownFingerprint, lastAutoReadFingerprint)
+    /// plus the two window-shown flags it directly order-ed out — not
+    /// readingShownFingerprint, messageCardShownKey, phoneShownKeys, or
+    /// phoneShownBounds. A message card or phone plate shown just before
+    /// that branch fired could stay stuck behind its own stale
+    /// "already shown" key even though the reading display it rode in
+    /// on was gone (handleMessageCard's `if key == messageCardShownKey
+    /// { return }` fires before any readingOverlayShown check). The
+    /// branch now calls clearReadingDisplay directly, so this pins every
+    /// stamp that function must keep resetting together.
+    func testAddendum75ClearReadingDisplayResetsAllStamps() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        app.readingShownFingerprint = "fingerprint"
+        app.autoReadShownFingerprint = "auto-fingerprint"
+        app.messageCardShownKey = "card-key"
+        app.phoneShownKeys = ["phone-key"]
+        app.phoneShownBounds = ["phone-key": CGRect(x: 0, y: 0, width: 1, height: 1)]
+        app.readingPanelAutoShown = true
+        app.readingOverlayShown = true
+        app.autoReadOverlayShown = true
+        app.lastAutoReadFingerprint = "last-fingerprint"
+
+        app.clearReadingDisplay(reason: "test")
+
+        XCTAssertEqual(app.readingShownFingerprint, "")
+        XCTAssertEqual(app.autoReadShownFingerprint, "")
+        XCTAssertEqual(app.messageCardShownKey, "")
+        XCTAssertTrue(app.phoneShownKeys.isEmpty)
+        XCTAssertTrue(app.phoneShownBounds.isEmpty)
+        XCTAssertFalse(app.readingPanelAutoShown)
+        XCTAssertFalse(app.readingOverlayShown)
+        XCTAssertFalse(app.autoReadOverlayShown)
+        XCTAssertEqual(app.lastAutoReadFingerprint, "")
+    }
 }

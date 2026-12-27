@@ -331,7 +331,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Addendum 70 (speed pass): smooths MemoryPressure's raw tier
     /// before it reaches gemmaBookGate — see GemmaTierDebouncer.
     private let gemmaTierDebouncer = GemmaTierDebouncer(initial: gemmaBookGateCeiling)
-    private var logger: DiagnosticLogger!
+    // Internal, not private: ReadingCleanupTests exercises
+    // clearReadingDisplay() directly against a real AppDelegate
+    // instance to pin every stamp it resets together (addendum 75) —
+    // that needs this and the stamp properties below visible outside
+    // this file.
+    var logger: DiagnosticLogger!
     private var pending: [TranslationJob] = []
     private var translating = false
     /// Bumped on every input start/stop. Jobs and source callbacks carry
@@ -380,7 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var phoneSeenAt: Date = .distantPast
     /// Each message's translation, kept so a re-check never changes it.
     private var phoneMemory: [String: String] = [:]
-    private var phoneShownKeys: [String] = []
+    var phoneShownKeys: [String] = []
     /// When a button prompt was last seen (addendum 5).
     private var promptSeenAt: Date = .distantPast
     private var instructionTick = 0
@@ -795,12 +800,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // `word == word.lowercased()`, so an all-caps scrap ("CYLI",
         // live report, session 9323D9DC) skipped the misspelling check
         // entirely and reached the translator, which hallucinated a
-        // fluent, unrelated Japanese sentence for it twice in the same
-        // session (the cache then faithfully replayed that bad result
-        // the second time, which is correct cache behavior, not the bug).
-        // misspelled() already lowercases before checking, so dropping
-        // the restriction catches caps/mixed-case scraps too without
-        // changing lowercase behavior.
+        // fluent, unrelated Japanese sentence for it — not a cache
+        // collision (the cache faithfully replayed the same bad result
+        // the second time the identical scrap recurred), but garbage
+        // input never being screened out before translation in the
+        // first place. misspelled() already lowercases before checking,
+        // so dropping the restriction catches caps/mixed-case scraps too
+        // without changing lowercase behavior.
         if tokens.count == 1, let word = words.first, misspelled(word) { return true }
         // Lowercase words only: names are capitalised and often "misspelled".
         let lowercase = words.filter { $0 == $0.lowercased() }
@@ -1035,7 +1041,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var readingStatus: NSTextField?
     private var readingPanel: ReadingPanel?
     private var readingOverlay: ReadingOverlayWindow?
-    private var readingOverlayShown = false
+    var readingOverlayShown = false
     private var instructionOverlay: ReadingOverlayWindow?
     private var instructionOverlayShown = false
     private var instructionTimer: Timer?
@@ -1214,15 +1220,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var corpusLastSyncAt = Date.distantPast
     private var autoReadTimer: Timer?
     private var autoReadBusy = false
-    private var lastAutoReadFingerprint = ""
+    var lastAutoReadFingerprint = ""
     private var autoReadBusySince: Date?
     private var autoReadGeneration = 0
-    private var autoReadShownFingerprint = ""
+    var autoReadShownFingerprint = ""
     private var autoReadMismatchCount = 0
-    private var autoReadOverlayShown = false
+    var autoReadOverlayShown = false
     private var lastAutoReadAttemptAt = Date.distantPast
     private var lastDetectionAt = Date.distantPast
-    private var readingPanelAutoShown = false
+    var readingPanelAutoShown = false
     private var recordButton: NSButton?
     private var muteRecordToggle: NSButton?
     private var recordDestLabel: NSTextField?
@@ -3744,18 +3750,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     } else {
                         self.autoReadEmptyStreak = 0
                     }
+                    // This used to be a hand-duplicated copy of
+                    // clearReadingDisplay's job (same orderOut calls,
+                    // same two fingerprint resets) that drifted out of
+                    // sync with it: it never reset readingShownFingerprint,
+                    // messageCardShownKey, phoneShownKeys, or
+                    // phoneShownBounds, so a message card or phone plate
+                    // shown just before this auto-read clear could stay
+                    // stuck behind its own stale "already shown" stamp
+                    // (handleMessageCard's `if key == messageCardShownKey
+                    // { return }` fires before any readingOverlayShown
+                    // check) even though the reading display it rode in
+                    // on was gone. Routing through the single canonical
+                    // clear function keeps every stamp it resets in sync
+                    // by construction.
                     if blocks.isEmpty || totalChars < 30,
                        self.autoReadEmptyStreak >= 2,
                        self.readingPanelAutoShown {
-                        self.readingPanel?.orderOut(nil)
-                        self.readingPanelAutoShown = false
-                        self.readingOverlay?.orderOut(nil)
-                        self.bookReader?.orderOut(nil)
-                        self.readingOverlayShown = false
-                        self.autoReadOverlayShown = false
-                        self.autoReadShownFingerprint = ""
-                        self.lastAutoReadFingerprint = ""
-                        self.logger.record("reading_auto_cleared", fields: [:])
+                        self.clearReadingDisplay(reason: "auto_read_empty")
                     }
                     self.autoReadBusy = false
                     self.autoReadBusySince = nil
@@ -4285,10 +4297,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// manual display's chips outlived their menu indefinitely
     /// (user report, 2026-11-28 (Sat), third report of lingering
     /// menu translations).
-    private var readingShownFingerprint = ""
+    var readingShownFingerprint = ""
     /// Addendum 19: the floating message card currently plated, if any
     /// (normalized body key), plus its two-sighting stability state.
-    private var messageCardShownKey = ""
+    var messageCardShownKey = ""
     private var messageCardCandidateKey = ""
     private var messageCardCandidateCount = 0
     private var messageCardBusy = false
@@ -4465,7 +4477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Drops the reading display (chips and panel) and logs
     /// why. Shared by the revalidation path and the
     /// Vision-stall path below.
-    private func clearReadingDisplay(reason: String) {
+    func clearReadingDisplay(reason: String) {
         readingShownFingerprint = ""
         autoReadShownFingerprint = ""
         messageCardShownKey = ""
@@ -5490,7 +5502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Bounds the phone's messages were last shown at, by memory key
     /// (addendum 10): a hand-held phone drifts, and a drift past the
     /// tolerance re-lays the same translations at the new bounds.
-    private var phoneShownBounds: [String: CGRect] = [:]
+    var phoneShownBounds: [String: CGRect] = [:]
     /// Same idea as phoneShownBounds, but for menu/settings/map cover
     /// plates (addendum 64 flagged this gap and left it for its own
     /// addendum): a menu cover plate sits on the block's own rectangle,
