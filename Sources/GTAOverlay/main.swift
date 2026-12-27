@@ -264,6 +264,54 @@ enum MemoryPressure {
     }
 }
 
+/// Debounces MemoryPressure.gemmaSlots so transient noise doesn't thrash
+/// gemmaBookGate's ceiling. Live 2026-12-27 session logs showed the raw
+/// tier flapping between adjacent values (e.g. 1↔2) on back-to-back 2s
+/// health ticks as freeMB wandered within ~150MB of a tier boundary
+/// (observed swinging between 165MB and 309MB around the 256MB cutoff
+/// over a few ticks) — 321 gemma_gate_resize transitions in under 20
+/// minutes, most reverting within one tick. Every one of those narrows
+/// the ceiling for any book chunk that happens to be queued at that
+/// instant, serializing work that would otherwise run in parallel — a
+/// plausible cause of the 52s single-chunk max seen in that same window
+/// (median was ~11s). A tier only takes effect once it has been the raw
+/// answer for `requiredStreak` consecutive ticks (3 ticks = ~6s at the
+/// 2s health-tick cadence), long enough to tell sustained pressure from
+/// noise while still reacting within roughly one reading block.
+final class GemmaTierDebouncer {
+    private let requiredStreak: Int
+    private var applied: Int
+    private var candidate: Int?
+    private var streak = 0
+
+    init(initial: Int, requiredStreak: Int = 3) {
+        self.applied = initial
+        self.requiredStreak = requiredStreak
+    }
+
+    /// Returns the currently-applied tier, updated in light of this new
+    /// raw reading.
+    func update(_ raw: Int) -> Int {
+        guard raw != applied else {
+            candidate = nil
+            streak = 0
+            return applied
+        }
+        if candidate == raw {
+            streak += 1
+        } else {
+            candidate = raw
+            streak = 1
+        }
+        if streak >= requiredStreak {
+            applied = raw
+            candidate = nil
+            streak = 0
+        }
+        return applied
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var preview: NSWindow!
     private var overlay: OverlayWindow!
@@ -280,6 +328,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// that ceiling, unchanged from addendum 54's own measurement.
     private static let gemmaBookGateCeiling = 4
     private let gemmaBookGate = ConcurrencyGate(slots: gemmaBookGateCeiling)
+    /// Addendum 70 (speed pass): smooths MemoryPressure's raw tier
+    /// before it reaches gemmaBookGate — see GemmaTierDebouncer.
+    private let gemmaTierDebouncer = GemmaTierDebouncer(initial: gemmaBookGateCeiling)
     private var logger: DiagnosticLogger!
     private var pending: [TranslationJob] = []
     private var translating = false
@@ -4437,10 +4488,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// and throttles gemmaBookGate's ceiling to match — deferred by
     /// addendum 54/62 pending its own measurement, now that live swap
     /// pressure is confirmed on this machine (see performance notes).
-    /// Logs only on an actual tier change, not every poll.
+    /// Logs only on an actual tier change, not every poll. Addendum 70:
+    /// the raw tier is debounced (GemmaTierDebouncer) before being
+    /// applied, so noise near a boundary no longer resizes the gate.
     private func adjustGemmaConcurrency() {
         guard let snapshot = MemoryPressure.snapshot() else { return }
-        let desired = MemoryPressure.gemmaSlots(for: snapshot, ceiling: Self.gemmaBookGateCeiling)
+        let raw = MemoryPressure.gemmaSlots(for: snapshot, ceiling: Self.gemmaBookGateCeiling)
+        let desired = gemmaTierDebouncer.update(raw)
         Task { [weak self, logger] in
             guard let self else { return }
             let changed = await self.gemmaBookGate.resize(to: desired)
@@ -5765,6 +5819,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         autoReadOverlayShown = false
         autoReadShownTexts = []
         lastAutoReadFingerprint = ""
+        // Same stamps clearReadingDisplay resets, for the same reason
+        // (display-lane audit, 2026-12-27): leaving these set after a
+        // clear would block a later re-read of the unchanged screen
+        // forever, same failure shape as the bug clearReadingDisplay
+        // itself was fixed for. This path is unreachable today (nothing
+        // calls startPlateTracking), but a future reactivation of pixel
+        // tracking must not resurrect this fixed-elsewhere bug.
+        readingShownFingerprint = ""
+        autoReadShownFingerprint = ""
+        messageCardShownKey = ""
         logger.record("reading_plates_cleared", fields: ["reason": reason, "mad": Int(mad)])
     }
 

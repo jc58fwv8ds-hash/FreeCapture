@@ -84,6 +84,39 @@ final class ConcurrencyGateTests: XCTestCase {
         XCTAssertEqual(MemoryPressure.gemmaSlots(for: swapPressured, ceiling: 4), 1)
     }
 
+    /// Addendum 70: live logs on 2026-12-27 showed the raw tier flapping
+    /// back and forth on consecutive 2s health ticks as freeMB wandered
+    /// within ~150MB of the 256MB boundary (321 resizes in under 20
+    /// minutes, most reverting within one tick). A single-tick blip must
+    /// not move the applied tier.
+    func testGemmaTierDebouncerIgnoresSingleTickBlip() {
+        let debouncer = GemmaTierDebouncer(initial: 2, requiredStreak: 3)
+        XCTAssertEqual(debouncer.update(1), 2, "one low reading shouldn't narrow the gate yet")
+        XCTAssertEqual(debouncer.update(2), 2, "reverting back to the applied tier clears the streak")
+        XCTAssertEqual(debouncer.update(1), 2)
+        XCTAssertEqual(debouncer.update(2), 2)
+    }
+
+    /// Sustained pressure (not noise) must still take effect, just after
+    /// `requiredStreak` consecutive confirming ticks rather than instantly.
+    func testGemmaTierDebouncerAppliesSustainedChange() {
+        let debouncer = GemmaTierDebouncer(initial: 2, requiredStreak: 3)
+        XCTAssertEqual(debouncer.update(1), 2)
+        XCTAssertEqual(debouncer.update(1), 2)
+        XCTAssertEqual(debouncer.update(1), 1, "third consecutive matching tick should apply the new tier")
+        // Once applied, further matching readings are a no-op, and the
+        // streak toward some other tier starts fresh.
+        XCTAssertEqual(debouncer.update(1), 1)
+    }
+
+    func testGemmaTierDebouncerStreakResetsOnDifferentCandidate() {
+        let debouncer = GemmaTierDebouncer(initial: 4, requiredStreak: 3)
+        XCTAssertEqual(debouncer.update(3), 4)
+        XCTAssertEqual(debouncer.update(2), 4, "a different candidate restarts the streak rather than adding to it")
+        XCTAssertEqual(debouncer.update(2), 4)
+        XCTAssertEqual(debouncer.update(2), 2, "third consecutive tick for the new candidate applies it")
+    }
+
     func testLiveSnapshotReturnsPlausibleValues() throws {
         guard let snapshot = MemoryPressure.snapshot() else {
             XCTFail("MemoryPressure.snapshot() failed on this machine")
