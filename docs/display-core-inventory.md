@@ -506,3 +506,18 @@ H1が確定（古いプロセス由来で、現行は問題なし）。(b) 訳�
 再起動後に直れば H2 が確定（データは正しいがプロセスが古いキャッシュを抱えている）。(c) 再起動後も訳されなければ
 H1・H2 双方棄却、辞書以外（OCRノイズによる完全一致はずれ等、既存の別メモの論点）を疑う必要がある——いずれの
 枝でも、今回は**コードもデータも変更していない**ので対症療法の特殊分岐は増えていない。
+
+## 10. flushWithMetadata() 配線見送り（2026-12-28 07:xx、コード未変更）
+
+`SubtitleChangeDetector.flushWithMetadata()`（43451f7）は `main.swift` の `flushDetectorAtStop()`
+（main.swift:1492）から未呼び出しのまま。配線を試みたが見送った：呼び出し元の`stopInput()`
+（main.swift:1497）は `flushDetectorAtStop()`（1542行目で呼ばれる）の時点で既に
+`overlay = nil`（1524行目）・`preview = nil`（1541行目）・`source = nil`（1521行目）済みで、
+直後の1548-1549行目で`translationTask?.cancel(); translationTask = nil`が走る。ここで
+`TranslationJob`を組んで`enqueueTranslationJob`に通しても、(a)`overlay?.show(...)`
+（main.swift:2002付近）はoverlayがnilなので無発火、(b)翻訳タスク自体が数行後に強制
+キャンセルされる——配線しても「停止後にもう一枚字幕を出す」効果は出ず死んだコードになるか、
+それを機能させるには`flushDetectorAtStop()`をoverlay/source解体より前に動かす必要があるが、
+それは「stopで最後の字幕を出す」という表示仕様変更であり実画面確認なしに判断できないため、
+配線せず報告のみ。`observe()`呼び出し（main.swift:1653）もconfidenceのみ渡していてtop/videoSizeは
+常にnilのまま（未着手）。
