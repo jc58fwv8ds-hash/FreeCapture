@@ -3154,6 +3154,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // translation came back empty) are translated and added;
                     // the plates already shown stay where they are.
                     let candidates = Self.isBookScreen(blocks) ? [] : Self.readableBlocks(blocks, phone: screen.phone)
+                    // Addendum 65 (display lane): the phone's hand-held
+                    // drift gets phoneShownBounds (addendum 10); a menu
+                    // cover plate sits on its block's own rectangle too,
+                    // and a panel that reflows or an animated screen that
+                    // nudges a label left the plate behind on the old
+                    // spot until the fingerprint finally missed and
+                    // forced a full rebuild — addendum 64 flagged this
+                    // and left it for here. Checked only for a block
+                    // already plated (matchMemoryKey against platedKeys,
+                    // same fuzz as addendum 64's identity match); a
+                    // genuinely new block has no prior bounds to drift
+                    // from and is handled by `missing` below instead.
+                    if !screen.phone {
+                        let drifted = candidates.contains { block in
+                            guard let key = Self.matchMemoryKey(block.text, in: self.platedKeys),
+                                  let shown = self.menuShownBounds[key] else { return false }
+                            return abs(shown.midX - block.bounds.midX) > 0.012
+                                || abs(shown.midY - block.bounds.midY) > 0.012
+                                || abs(shown.width - block.bounds.width) > 0.02
+                        }
+                        if drifted {
+                            self.reconcileMenu(candidates, frame: frame)
+                            return
+                        }
+                    }
                     let missing = candidates.filter { block in
                         // Addendum 60 gave the gameplay chip's position
                         // memory a fuzzy match so ordinary OCR noise on
@@ -5147,6 +5172,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// (addendum 10): a hand-held phone drifts, and a drift past the
     /// tolerance re-lays the same translations at the new bounds.
     private var phoneShownBounds: [String: CGRect] = [:]
+    /// Same idea as phoneShownBounds, but for menu/settings/map cover
+    /// plates (addendum 64 flagged this gap and left it for its own
+    /// addendum): a menu cover plate sits on the block's own rectangle,
+    /// so an animated panel or a reflowing list that shifts a block a
+    /// little left the plate on stale ground until the whole screen's
+    /// fingerprint finally missed and forced a full rebuild. Keyed the
+    /// same way platedKeys is (ReadingTranslationCache.key), so
+    /// matchMemoryKey's fuzzy lookup against platedKeys resolves straight
+    /// to the bounds too.
+    private var menuShownBounds: [String: CGRect] = [:]
 
     private func addPlates(for blocks: [ScreenOCR.Block], phoneRect: CGRect?, frame: CGImage) {
         autoReadBusySince = Date()
@@ -5179,6 +5214,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let laid = CoverPlates.layout(inputs, occupied: existing.map(\.rect) + self.instructionBounds)
                 for plate in laid.plates { self.platedKeys.insert(ReadingTranslationCache.key(plate.source)) }
                 for skipped in laid.skipped { self.platedKeys.insert(ReadingTranslationCache.key(skipped.source)) }
+                // menuShownBounds tracks the same plates platedKeys does,
+                // but only when this is the menu path (phoneRect nil) —
+                // the phone has its own drift tracker (phoneShownBounds),
+                // keyed off phoneMemory rather than platedKeys.
+                if phoneRect == nil {
+                    for plate in laid.plates {
+                        guard let bounds = inputs.first(where: { $0.source == plate.source })?.bounds else { continue }
+                        self.menuShownBounds[ReadingTranslationCache.key(plate.source)] = bounds
+                    }
+                }
                 guard !laid.plates.isEmpty else { return }
                 let all = existing + laid.plates
                 self.readingOverlay?.showPlates(all, videoSize: CGSize(width: frame.width, height: frame.height))
@@ -5187,6 +5232,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.stopPlateTracking()
                 self.logger.record("reading_plates_added", fields: ["added": laid.plates.count,
                                                                     "tried": blocks.count, "total": all.count])
+            }
+        }
+    }
+
+    /// Brings a menu/settings/map cover-plate display up to date with
+    /// where its blocks sit now — the menu-side equivalent of
+    /// reconcilePhone's drift correction, left out of addendum 64 as its
+    /// own addendum. A block already plated (platedKeys, fuzzy match)
+    /// has its translation reused straight from the cache — it was
+    /// already translated once to be plated — so only a genuinely new
+    /// block pays for an actual translation. The whole screen is then
+    /// relaid at the blocks' CURRENT bounds in one go, same as
+    /// reconcilePhone's showPhone call, so a block that drifted is not
+    /// left sitting under a stale plate until the fingerprint finally
+    /// misses.
+    private func reconcileMenu(_ blocks: [ScreenOCR.Block], frame: CGImage) {
+        let generation = inputGeneration
+        let autoGeneration = autoReadGeneration
+        autoReadBusySince = Date()
+        autoReadTask = Task { [weak self] in
+            guard let self else { return }
+            var fresh: [String: String] = [:]
+            for block in blocks {
+                if Task.isCancelled { return }
+                guard Self.readingCache.value(for: block.text) == nil else { continue }
+                var value = await self.translateReadingBlock(block.text, priority: .autoReading)
+                if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    value = await self.translateReadingBlock(block.text, priority: .autoReading, retryFailed: true)
+                }
+                fresh[ReadingTranslationCache.key(block.text)] = value
+            }
+            DispatchQueue.main.async {
+                guard self.inputGeneration == generation, self.autoReadGeneration == autoGeneration else { return }
+                self.autoReadBusy = false
+                self.autoReadBusySince = nil
+                let results: [(source: String, translation: String, bounds: CGRect)] = blocks.compactMap { block in
+                    let translation = Self.readingCache.value(for: block.text)
+                        ?? fresh[ReadingTranslationCache.key(block.text)]
+                    guard let translation, !translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    else { return nil }
+                    return (source: block.text, translation: translation, bounds: block.bounds)
+                }
+                guard !results.isEmpty else { return }
+                self.presentReading(results, videoSize: CGSize(width: frame.width, height: frame.height))
+                self.readingShownFingerprint = blocks
+                    .flatMap { Self.fingerprintUnits(text: $0.text, bounds: $0.bounds) }
+                    .joined(separator: "\n")
+                self.autoReadShownTexts = Self.readingTextSet(blocks)
+                self.lastReadingValidationAt = Date()
+                self.logger.record("reading_plates_redrifted", fields: ["blocks": results.count])
             }
         }
     }
@@ -5423,6 +5518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stopPlateTracking()
         phoneShownKeys = []
         phoneShownBounds = [:]
+        menuShownBounds = [:]
         readingOverlay?.orderOut(nil)
         if readingPanelAutoShown { readingPanel?.orderOut(nil); readingPanelAutoShown = false }
         readingOverlayShown = false
@@ -5618,6 +5714,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // not retried; empty translations are (addendum 3).
         platedKeys = Set(laid.plates.map { ReadingTranslationCache.key($0.source) }
                          + laid.skipped.map { ReadingTranslationCache.key($0.source) })
+        // This is a full relayout (unlike addPlates' incremental one), so
+        // menuShownBounds is replaced wholesale, not merged — a block
+        // that is gone this round has no bounds worth remembering either.
+        var shownBounds: [String: CGRect] = [:]
+        for plate in laid.plates {
+            guard let bounds = inputs.first(where: { $0.source == plate.source })?.bounds else { continue }
+            shownBounds[ReadingTranslationCache.key(plate.source)] = bounds
+        }
+        menuShownBounds = shownBounds
         retryCounts = [:]
         lastPhoneContact = nil
         var layoutFields = ReadingLayout.layoutFeatures(results.map(\.source))
