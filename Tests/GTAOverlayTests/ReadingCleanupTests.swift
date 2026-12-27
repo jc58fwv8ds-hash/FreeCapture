@@ -40,6 +40,24 @@ final class ReadingCleanupTests: XCTestCase {
             source: "Damn, that is a long sentence here", translation: "クソッ"))
     }
 
+    /// User rule: a reading line/word that could not be translated is
+    /// never shown as its English source (acc14: a Lucia/Moses Watkins
+    /// block went out in English this way via the old
+    /// isSpuriousProfanity/empty-translation fallback).
+    func testReadingLineOutputNeverFallsBackToSource() {
+        // Empty translation (the model gave nothing): dropped, not the source.
+        XCTAssertNil(AppDelegate.readingLineOutput(
+            source: "Moses Watkins stared at the horizon for a long while before speaking again.",
+            translation: ""))
+        XCTAssertNil(AppDelegate.readingLineOutput(source: "  ", translation: "   "))
+        // Spurious-profanity suppression: dropped, not the source.
+        XCTAssertNil(AppDelegate.readingLineOutput(source: "THIEVES", translation: "クソッ！"))
+        // A normal translation is shown exactly as given, as before.
+        XCTAssertEqual(AppDelegate.readingLineOutput(source: "ICE COLD", translation: "キンキンに冷えた"),
+                       "キンキンに冷えた")
+        XCTAssertEqual(AppDelegate.readingLineOutput(source: "Shit!", translation: "クソッ！"), "クソッ！")
+    }
+
     func testForeignScript() {
         XCTAssertTrue(PlamoTranslator.containsForeignScript("5時ظواهر"))
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ジェイソン：おい、二人とも。"))

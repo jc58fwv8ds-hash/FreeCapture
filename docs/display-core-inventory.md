@@ -566,3 +566,30 @@ H1・H2 双方棄却、辞書以外（OCRノイズによる完全一致はずれ
 それは「stopで最後の字幕を出す」という表示仕様変更であり実画面確認なしに判断できないため、
 配線せず報告のみ。`observe()`呼び出し（main.swift:1653）もconfidenceのみ渡していてtop/videoSizeは
 常にnilのまま（未着手）。
+
+## 11. 空翻訳時の英語原文フォールバック監査・修正（2026-12-28、acc14対応）
+
+**確定事実**: 読み物レーン（`translateReadingBlockUncached`, main.swift）に英語原文を
+そのまま表示する経路が2箇所あった。(a) 行単位の散文パス（旧main.swift:6546-6553）:
+`isSpuriousProfanity`該当または翻訳が空のとき`out.append(source)`——acc14の
+Lucia/Moses Watkins長文未訳はこの経路。(b) トークン行（ワードローブタブ等の
+全角大文字ラベル行、旧main.swift:6439/6441）: 単語ごとの翻訳が spurious profanity
+または`resolveLabelTranslation`失敗（nil）のとき`words.append(word)`で原語を挿入。
+字幕レーンは既にaddendum 34（2026-12-08ユーザー決定）で「訳せない行は出さず直前の
+表示を保持」に倒れており、この経路は字幕レーンには存在しない（`translator.translate`が
+空/未訳を例外として投げ、catchが表示をスキップするため構造的に原文表示に落ちない）。
+
+**修正**: 新しい純関数`AppDelegate.readingLineOutput(source:translation:)`
+（main.swift、`isSpuriousProfanity`の直後）が「nilなら表示しない」を一箇所に集約。
+上記(a)(b)双方をこれ経由に変更——スレッショルド・抑制ロジック(`isSpuriousProfanity`
+自体)は変更していない。境界テスト`testReadingLineOutputNeverFallsBackToSource`
+(Tests/GTAOverlayTests/ReadingCleanupTests.swift)を追加。`swift build`清潔、
+`swift test`166実行/19スキップ/0失敗。**実画面未確認**。
+
+**スコープ外で発見・未修正**: 命令チップレーン（`translateInstruction`,
+main.swift:5300-5335、addendum 11, 2026-12-02ユーザー決定）は意図的に逆方向の
+判断——「空訳のプロンプト行は原文(人名など)をそのままチップに出す、無音で消える方が
+悪い」。読み物/字幕レーンの「原文を出さない」規則と正面から矛盾する既存の確定済み
+仕様判断であり、今回のタスク範囲（読み物・字幕レーン）外のため未変更。どちらのレーンの
+規則を命令チップにも適用すべきかはユーザー判断が必要（選択肢: 現状維持／addendum 11を
+撤回して読み物レーンと同じ「出さない」に統一）。

@@ -6431,14 +6431,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         words.append(term)
                     } else if let value = await resolveLabelTranslation(word, priority: priority) {
                         // A word that came back as nothing but a curse
-                        // ("SURDAS" -> 「クソッ」, note 2317) stays as
-                        // the source word.
+                        // ("SURDAS" -> 「クソッ」, note 2317) is dropped
+                        // from the row rather than shown as the English
+                        // source word (same readingLineOutput rule as the
+                        // line-level path below this token-row branch).
                         let tidy = Self.tidyLabelTranslation(
                             source: word,
                             translation: Self.scrubEmbeddedProfanity(source: word, translation: value))
-                        words.append(Self.isSpuriousProfanity(source: word, translation: tidy) ? word : tidy)
-                    } else {
-                        words.append(word)
+                        if let shown = Self.readingLineOutput(source: word, translation: tidy) {
+                            words.append(shown)
+                        }
                     }
                 }
                 openUnit = nil
@@ -6543,13 +6545,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                    let retried = await translateUILabel(source) {
                     translation = retried
                 }
-                if Self.isSpuriousProfanity(source: source, translation: translation)
-                    || translation.trimmingCharacters(in: .whitespaces).isEmpty {
+                if let shown = Self.readingLineOutput(source: source, translation: translation) {
+                    out.append(shown)
+                } else {
                     logger.record("reading_profanity_suppressed",
                                   fields: ["source": source, "translation": translation])
-                    out.append(source)
-                } else {
-                    out.append(translation)
                 }
             }
         }
@@ -6853,7 +6853,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// A short source with no profanity in it whose translation is
     /// nothing but a curse: OCR scraps ("THIEVES", "CHUCKO", "gurt",
     /// "StOLLO") came back as 「クソッ！」 (supervision 2026-11-28 (Sat)
-    /// 20:39, 20:54, 21:09). The source is shown instead.
+    /// 20:39, 20:54, 21:09). The line is dropped rather than shown
+    /// (see readingLineOutput below -- user rule: never show English).
     static func isSpuriousProfanity(source: String, translation: String) -> Bool {
         let words = source.split(separator: " ")
         guard words.count <= 3 else { return false }
@@ -6864,6 +6865,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let core = translation.trimmingCharacters(
             in: CharacterSet(charactersIn: "！!？?。、…・ 　ッっー"))
         return ["クソ", "くそ", "クソくらえ", "ちくしょう", "畜生", "クソが", "クソったれ"].contains(core)
+    }
+
+    /// What a reading-mode line/word shows once its translation is known:
+    /// nil when the translation is empty or spurious profanity (never the
+    /// English source -- live report, acc14: a Lucia/Moses Watkins block
+    /// went out in English this way), the translation otherwise.
+    static func readingLineOutput(source: String, translation: String) -> String? {
+        guard !isSpuriousProfanity(source: source, translation: translation),
+              !translation.trimmingCharacters(in: .whitespaces).isEmpty
+        else { return nil }
+        return translation
     }
 
     /// A short Title-Case label without punctuation ("Photo Studio",
