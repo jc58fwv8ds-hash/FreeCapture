@@ -367,7 +367,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// P1-04). The manual read shares readingTask above.
     private var autoReadTask: Task<Void, Never>?
     /// The in-flight instruction translation; same reasoning.
-    private var instructionTask: Task<Void, Never>?
+    var instructionTask: Task<Void, Never>?
+    /// Display-core Phase 2 slice 3 (docs/display-core-inventory.md §8):
+    /// the instruction lane's clears route through this so the coordinator's
+    /// mirrored slot state (generation/visibility) stays current for later
+    /// slices, even though the lane's own stamps below still live here.
+    private let displayCoordinator = DisplayCoordinator()
     private var speakerLabels: [String: String] = [:]
     /// The subtitle shown last, for the next line's context (note 1035 A4).
     private var lastSubtitleForContext: (source: String, translation: String, at: Date)?
@@ -409,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var instructionObstacles: [CGRect] = []
     /// Bounds of the button prompts currently shown; the subtitle
     /// plate lifts above them instead of covering them (addendum 45).
-    private var instructionBounds: [CGRect] = []
+    var instructionBounds: [CGRect] = []
     private var autoReadShownTexts: Set<String> = []
     private var pendingAutoReadTexts: Set<String> = []
 
@@ -1043,7 +1048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var readingOverlay: ReadingOverlayWindow?
     var readingOverlayShown = false
     private var instructionOverlay: ReadingOverlayWindow?
-    private var instructionOverlayShown = false
+    var instructionOverlayShown = false
     private var instructionTimer: Timer?
     private var instructionBusy = false
     /// Full-screen OCR is shared between the instruction scan and
@@ -1178,7 +1183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Setting the shown text before the translation landed
     /// (the old behaviour) let a vanished prompt's late
     /// translation pass the display guard on stale state.
-    private var instructionCandidateText = ""
+    var instructionCandidateText = ""
     /// Subtitle lines detected in the last few seconds. The prompt
     /// scan reads the whole screen, so a subtitle's lines appear in
     /// its blocks too; a two-line subtitle splits into one block per
@@ -1187,21 +1192,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// (live 2026-11-28 (Sat) 18:41, "I got a runaway crackhead on
     /// the loose." shown as a chip with the meaning reversed).
     private var recentSubtitleLines: [(at: Date, line: String)] = []
-    private var instructionTranslatingText = ""
-    private var instructionShownText = ""
+    var instructionTranslatingText = ""
+    var instructionShownText = ""
     /// The blocks instructionShownText was last drawn with (source,
     /// translation, bounds) — kept so a prompt whose text stays the same
     /// (promptMatches keeps returning true) but whose bounds move can be
     /// redrawn at its current position without a retranslation. Reset
     /// everywhere instructionShownText is reset.
-    private var instructionShownResults: [(source: String, translation: String, bounds: CGRect)] = []
+    var instructionShownResults: [(source: String, translation: String, bounds: CGRect)] = []
     /// Identity of the current instruction translation request
     /// (fourth review P1-07). Text similarity cannot identify a
     /// request: a prompt replaced by a similar one (ABA) would
     /// inherit the old translation. Bumped whenever a request
     /// starts, is cancelled, or its state is cleared.
-    private var instructionRequestID: UInt64 = 0
-    private var instructionMissCount = 0
+    var instructionRequestID: UInt64 = 0
+    var instructionMissCount = 0
     private var readingBusy = false
     private var collectionToggle: NSButton?
     private var collectionStatus: NSTextField?
@@ -1480,12 +1485,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         healthTimer?.invalidate()
         healthTimer = nil
         lastReadingValidationAt = nil
-        instructionCandidateText = ""
-        instructionRequestID += 1
-        instructionTranslatingText = ""
-        instructionShownText = ""
-        instructionShownResults = []
-        instructionMissCount = 0
+        // Display-core slice 3: this hand-written reset never cleared
+        // instructionBounds, unlike the other 3 clear sites — a stale
+        // chip-avoidance rectangle from this input could then outlive it
+        // into the next beginInput (neither stopInput nor beginInput
+        // otherwise touches instructionBounds). clearInstructionLane also
+        // cancels instructionTask, making the separate cancel further
+        // below redundant (removed there).
+        clearInstructionLane(reason: "stop_input")
         lastAutoReadFingerprint = ""
         readingPanelAutoShown = false
         pendingTestSeconds = nil
@@ -1523,8 +1530,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         readingTask = nil
         autoReadTask?.cancel()
         autoReadTask = nil
-        instructionTask?.cancel()
-        instructionTask = nil
+        // instructionTask was already cancelled by clearInstructionLane
+        // above.
         // The scan busy flags belong to this input; with their
         // tasks cancelled, the flags reset here rather than in
         // the tasks' completions, which must never touch a later
@@ -2846,13 +2853,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         readingPanel?.orderOut(nil)
         readingOverlay?.orderOut(nil)
         bookReader?.orderOut(nil)
-        if instructionOverlayShown {
-            instructionOverlay?.orderOut(nil)
-            instructionOverlayShown = false
-            instructionShownText = ""
-            instructionShownResults = []
-            instructionBounds = []
-        }
+        // Display-core slice 3: this used to be gated on
+        // instructionOverlayShown alone, so a candidate/translating-only
+        // state (no chip drawn yet) survived this call untouched — its
+        // in-flight instructionTask could still land after overlays were
+        // turned off and pass the completion guard (requestID/
+        // candidateText both still matching), redisplaying the chip.
+        // clearInstructionLane is unconditional and idempotent, so this
+        // now also catches that case.
+        clearInstructionLane(reason: reason)
     }
 
     @objc private func showControlWindow() {
@@ -4070,6 +4079,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Display-core Phase 2 slice 3 (docs/display-core-inventory.md §3.3,
+    /// §6.5, §8): the single reset for the instruction lane's stamps,
+    /// replacing the 4 independent hand-written copies that §3.3's audit
+    /// found did not all reset the same variable set
+    /// (`handleInstructionCandidate`'s empty-candidate branch below,
+    /// `healthTick`'s instruction TTL, `hideAllOverlays`, `stopInput`).
+    /// Callers keep their own distinct log events (the reason a clear
+    /// happened varies site to site); this only owns which stamps reset.
+    /// Idempotent: safe to call even when nothing is currently shown or
+    /// translating.
+    func clearInstructionLane(reason: String) {
+        if instructionOverlayShown {
+            instructionOverlay?.orderOut(nil)
+        }
+        instructionOverlayShown = false
+        instructionShownText = ""
+        instructionShownResults = []
+        instructionBounds = []
+        instructionCandidateText = ""
+        instructionMissCount = 0
+        instructionRequestID += 1
+        instructionTask?.cancel()
+        instructionTask = nil
+        instructionTranslatingText = ""
+        displayCoordinator.clear(.instructionChip, reason: reason)
+    }
+
     private func handleInstructionCandidate(
         blocks candidates: [(text: String, bounds: CGRect)],
         videoSize: CGSize,
@@ -4106,26 +4142,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // owning screen already has its own display; the chip
                 // must yield on the first frame, not the sixth.
                 if immediateClear || instructionMissCount >= 6 {
-                    if instructionOverlayShown {
-                        instructionOverlay?.orderOut(nil)
-                        instructionOverlayShown = false
-                        instructionShownText = ""
-                        instructionShownResults = []
-                        instructionBounds = []
-                        logger.record("instruction_cleared", fields: [:])
-                    }
+                    let wasShown = instructionOverlayShown
                     // A prompt that left the screen while its
                     // translation was in flight takes the
                     // translation with it (third review P1-07:
                     // candidate / translating / displayed are
-                    // separate states).
-                    if !instructionTranslatingText.isEmpty {
-                        instructionRequestID += 1
-                        instructionTask?.cancel()
-                        instructionTask = nil
-                        instructionTranslatingText = ""
+                    // separate states) — clearInstructionLane cancels
+                    // instructionTask unconditionally, covering that too.
+                    clearInstructionLane(reason: "instruction_cleared")
+                    if wasShown {
+                        logger.record("instruction_cleared", fields: [:])
                     }
-                    instructionMissCount = 0
                 }
             }
             return
@@ -4723,15 +4750,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if instructionOverlayShown,
            now.timeIntervalSince(lastScreenOCRSuccessAt) > 15 {
-            instructionOverlay?.orderOut(nil)
-            instructionOverlayShown = false
-            instructionRequestID += 1
-            instructionShownText = ""
-            instructionShownResults = []
-            instructionBounds = []
-            instructionTranslatingText = ""
-            instructionCandidateText = ""
-            instructionMissCount = 0
+            // Display-core slice 3: this used to leave instructionTask
+            // running — its completion guard (requestID/candidateText,
+            // both reset here) already blocked it from displaying late,
+            // so this only stops a now-pointless translation early.
+            clearInstructionLane(reason: "ttl")
             logger.record("instruction_ttl_cleared", fields: [:])
         }
         // A pending recovery clears itself if the scan layer

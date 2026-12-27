@@ -1024,6 +1024,71 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(app.lastAutoReadFingerprint, "")
     }
 
+    /// Display-core Phase 2 slice 3 (docs/display-core-inventory.md §3.3,
+    /// §8): a pre-slice-3 audit found the instruction lane's 4 independent
+    /// hand-written clear sites (handleInstructionCandidate's empty-
+    /// candidate branch, healthTick's TTL, hideAllOverlays, stopInput)
+    /// did NOT all reset the same variable set — stopInput never reset
+    /// instructionBounds, and hideAllOverlays/healthTick's TTL never
+    /// cancelled a running instructionTask. All 4 now call
+    /// clearInstructionLane, which this pins to reset every stamp
+    /// together, same shape as testAddendum75ClearReadingDisplayResetsAllStamps
+    /// above.
+    func testDisplayCoreSlice3ClearInstructionLaneResetsAllStamps() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        app.instructionOverlayShown = true
+        app.instructionShownText = "shown text"
+        app.instructionShownResults = [(source: "Talk", translation: "話す",
+                                        bounds: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.05))]
+        app.instructionBounds = [CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.05)]
+        app.instructionCandidateText = "candidate text"
+        app.instructionTranslatingText = "translating text"
+        app.instructionMissCount = 4
+        let requestIDBefore = app.instructionRequestID
+        let task = Task<Void, Never> { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+        app.instructionTask = task
+
+        app.clearInstructionLane(reason: "test")
+
+        XCTAssertFalse(app.instructionOverlayShown)
+        XCTAssertEqual(app.instructionShownText, "")
+        XCTAssertTrue(app.instructionShownResults.isEmpty)
+        // The gap this slice closed in stopInput: bounds must reset too,
+        // or a stale chip-avoidance rectangle outlives the input it came from.
+        XCTAssertTrue(app.instructionBounds.isEmpty)
+        XCTAssertEqual(app.instructionCandidateText, "")
+        XCTAssertEqual(app.instructionTranslatingText, "")
+        XCTAssertEqual(app.instructionMissCount, 0)
+        XCTAssertNotEqual(app.instructionRequestID, requestIDBefore)
+        // The gap this slice closed in hideAllOverlays/healthTick's TTL:
+        // an in-flight translation must actually be cancelled, not just
+        // outlive the clear relying on its completion guard to no-op.
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertNil(app.instructionTask)
+    }
+
+    /// Display-core Phase 2 slice 3: calling clearInstructionLane with
+    /// nothing currently shown or translating (the common case on every
+    /// hideAllOverlays call) must not crash or misbehave — it is the
+    /// unconditional call hideAllOverlays now makes every time, not just
+    /// when instructionOverlayShown was already true.
+    func testDisplayCoreSlice3ClearInstructionLaneIsIdempotentWhenNothingActive() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        app.clearInstructionLane(reason: "test")
+
+        XCTAssertFalse(app.instructionOverlayShown)
+        XCTAssertEqual(app.instructionShownText, "")
+        XCTAssertTrue(app.instructionBounds.isEmpty)
+        XCTAssertEqual(app.instructionCandidateText, "")
+        XCTAssertNil(app.instructionTask)
+    }
+
     /// Addendum 76 (display-lane audit): handleMessageCard's `if key ==
     /// messageCardShownKey { return }` compared the body key only and
     /// discarded the candidate's current bounds — the same bug class as

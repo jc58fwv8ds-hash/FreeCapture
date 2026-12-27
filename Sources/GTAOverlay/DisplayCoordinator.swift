@@ -36,14 +36,19 @@ struct DisplaySlotState {
     var isVisible: Bool = false
 }
 
-/// Phase 2, slice 2: the coordinator's shell. `clear`/`isStillValid` are
-/// intentionally no-ops for now — no existing call site reaches either
-/// method yet (slice 3+ wires the instruction lane's clears in; see the
-/// inventory's slice table). Kept here, not in main.swift, for the
-/// reason §8 gives: main.swift is already the single file every piece
-/// of today's scattered display state lives in, so adding Phase 2's
-/// replacement to the same file would just be more of the problem it
-/// is meant to fix.
+/// Phase 2, slice 2/3: the coordinator's shell. Kept here, not in
+/// main.swift, for the reason §8 gives: main.swift is already the single
+/// file every piece of today's scattered display state lives in, so
+/// adding Phase 2's replacement to the same file would just be more of
+/// the problem it is meant to fix.
+///
+/// Slice 3 wires `clear` in for the instruction lane only (via
+/// `AppDelegate.clearInstructionLane`, main.swift). The lane's own
+/// stamps (`instructionShownText` etc.) still live in `AppDelegate`, not
+/// here — this mirrors just the generation/visibility bookkeeping so
+/// later slices have an accurate generation counter to build on without
+/// AppDelegate's stamps having to move yet. `isStillValid` is still an
+/// unwired no-op (slice 7).
 final class DisplayCoordinator {
     private var slots: [DisplaySlot: DisplaySlotState] = [:]
 
@@ -52,7 +57,10 @@ final class DisplayCoordinator {
     }
 
     func clear(_ slot: DisplaySlot, reason: String) {
-        // No-op placeholder: see docs/display-core-inventory.md §8 slice 3.
+        var next = DisplaySlotState()
+        next.generation = state(for: slot).generation
+        next.generation.advance()
+        slots[slot] = next
     }
 
     func isStillValid(_ slot: DisplaySlot, against fingerprint: String) -> Bool {

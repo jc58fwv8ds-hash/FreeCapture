@@ -102,14 +102,40 @@
 display-lane-audit の addendum 78/79 が実例を記録している通り、#1〜#3 は**同一フレームに対して異なる結論**を出し得る
 （電話プレートで #1 が「変化あり」、#3 が「変化なし」を同時に出した実例がメモリに記録済み）。Phase 2 の核心課題はここにある。
 
-### 3.3 指示レーンの手書きリセット（同じ4〜7変数を独立に書く箇所が4つ）
+### 3.3 指示レーンの手書きリセット（スライス3で統合済み、2026-12-28）
 
-1. `handleInstructionCandidate` 空候補分岐（main.swift:4104-4125、`immediateClear` または6ミス猶予後）
-2. `healthTick` の指示TTL（main.swift:4718-4730、`lastScreenOCRSuccessAt` から15秒）
+**訂正（2026-12-28）**: 本節は当初「4箇所の変数集合はテキスト上一致している」と記していたが誤りだった。スライス3着手前の再点検で、
+実際には4箇所とも対象変数の集合が食い違っていたことが file:line 付きで確定した（詳細下記）。「人力で一致を保っているだけ」という
+診断自体は正しかったが、「実際に一致している」という結論は誤りだった。
+
+1. `handleInstructionCandidate` 空候補分岐（旧main.swift:4104-4125、`immediateClear` または6ミス猶予後）
+2. `healthTick` の指示TTL（旧main.swift:4718-4730、`lastScreenOCRSuccessAt` から15秒）
 3. `hideAllOverlays`（上記3.1-3）
-4. `stopInput`（main.swift:1472、入力停止時。こちらは `readingShownFingerprint` 等レーン側のスタンプは触らず、指示レーンのみ全リセット）
+4. `stopInput`（旧main.swift:1472、入力停止時。こちらは `readingShownFingerprint` 等レーン側のスタンプは触らず、指示レーンのみ全リセット）
 
-いずれも対象変数の集合がテキスト上一致していることを人力で保っているだけで、共有関数は無い。
+**食い違いの実態（統合前）**:
+- (1) `stopInput` だけ `instructionBounds` をリセットしていなかった。`beginInput` もこの変数を触らないため、古い入力の
+  チップ座標が次の入力に phantom な回避領域として持ち越され得た（`instructionBounds` は字幕プレート・電話/メニューのプレート
+  レイアウト・読むオーバーレイの obstacle 回避の4箇所から読まれる — §1.3、main.swift内 grep で確認）。
+- (2) `healthTick` の指示TTLと `hideAllOverlays` はどちらも `instructionTask` をキャンセルしていなかった。`healthTick` 側は
+  `instructionRequestID`/`instructionCandidateText` を同時にリセットしていたため、タスク完了時のガード
+  （`requestID == self.instructionRequestID && promptMatches(text, self.instructionCandidateText)`、main.swift:4213-4216相当）
+  で結果的に無効化されていた（表示には影響しないが、無駄な翻訳が最後まで走っていた）。
+- (3) `hideAllOverlays` は `instructionOverlayShown` が true の場合にしか何もせず、「翻訳中だがまだチップは出ていない」状態
+  （`instructionTranslatingText` が非空、`instructionOverlayShown` は false）では `instructionCandidateText`／
+  `instructionMissCount`／`instructionRequestID`／`instructionTranslatingText` のいずれも触らなかった。この場合、上記ガードの
+  両条件（requestID一致・candidateText一致）がどちらも変化しないまま残るため、オーバーレイOFF操作の後でも進行中の翻訳タスクが
+  完了時にガードを通過し、チップを再表示し得る——コード上たどれる再現パスとして確定（実画面は未確認）。
+
+**統合内容（スライス3、コミット時点）**: 4箇所すべてが `AppDelegate.clearInstructionLane(reason:)` を呼ぶ形に置き換わった。
+この関数が指示レーンの全スタンプ（`instructionOverlayShown`/`instructionShownText`/`instructionShownResults`/`instructionBounds`/
+`instructionCandidateText`/`instructionMissCount`/`instructionRequestID`/`instructionTask`/`instructionTranslatingText`）を
+一括でリセットし、`DisplayCoordinator.clear(.instructionChip, reason:)` も合わせて呼んで世代カウンタを進める。各箇所固有の
+ログイベント名（`instruction_cleared`/`instruction_ttl_cleared`）とTTL/猶予回数の条件分岐自体は変更していない
+（`clearInstructionLane` 自体はログを出さない）。挙動差分は上記(1)(2)(3)の3点のみ。回帰テストは
+`Tests/GTAOverlayTests/ReadingCleanupTests.swift` の `testDisplayCoreSlice3ClearInstructionLaneResetsAllStamps`/
+`...IsIdempotentWhenNothingActive` と `Tests/GTAOverlayTests/DisplayCoordinatorTests.swift`。実画面での「OFF後再表示」の
+再現/非再現は未確認。
 
 ### 3.4 ウィンドウ可視性のみを変える経路（フラグ非同期のまま）
 
@@ -300,9 +326,10 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 推測でのコード変更は行わなかった。
 - 実装（コード変更）そのものは本ドキュメントの範囲外。Phase 2 はあくまで設計として記録し、適用は別途の合意を要する。
 
-## 8. Phase 2 実装スライス分解（2026-12-27 23:05、コード未適用）
+## 8. Phase 2 実装スライス分解（2026-12-27 23:05、2026-12-28 スライス3まで適用済み）
 
-§6 の設計を、1コミットずつ安全に入れられる8スライスに分解する。全スライス未着手（コード変更ゼロ）。
+§6 の設計を、1コミットずつ安全に入れられる8スライスに分解する。スライス1・2（型定義／coordinatorの器、2026-12-28
+時点でHEAD d5c81db）、スライス3（指示レーンのクリア統合、本追補）まで適用済み。スライス4以降は未着手。
 
 ### 8.0 分解方針
 
@@ -323,7 +350,7 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 |---|---|---|---|---|
 | 1 | `DisplaySlot`/`DisplayGeneration`/`DisplaySlotState` を新規追加（§6.2〜6.4の型定義そのまま）。既存コードのどこからも参照しない | 新規型のみ、既存関数は無変更 | +40〜60 | `swift build`のみ（参照元が無いので動作に影響しようがない）。`swift test`全件が現状のまま通ることの確認（回帰ゼロの確認） |
 | 2 | `DisplayCoordinator`の器を追加。`clear(_:reason:)`/`isStillValid(_:against:)`のシグネチャだけ用意し、中身は未実装(`fatalError`等ではなくno-op)。AppDelegateにプロパティとして持たせるが、どのメソッドからも呼ばない | 新規型のみ | +50〜80 | 同上。配線が無いので挙動に触れない |
-| 3 | 指示レーン（§3.3の4箇所）のクリアを`coordinator.clear(.instructionChip, reason:)`に置き換え | `handleInstructionCandidate`空候補分岐(main.swift:4104-4125)、`healthTick`指示TTL(main.swift:4718-4730)、`hideAllOverlays`内の指示レーン手書き部分(3.1-3)、`stopInput`(main.swift:1472) | 呼び出し側は4箇所×数行削減（正味-20〜-30）、coordinator側+20〜30 | 新規回帰テスト（addendum75と同型: `DisplayCoordinator().clear(.instructionChip)`が指示4〜7変数全てを一致してリセットすることをassert）＋既存`swift test`全件0 failure。実画面は次回ユーザー目視待ち（「直した」と言わない） |
+| 3 | **適用済み（2026-12-28）**。指示レーン（§3.3の4箇所）のクリアを`AppDelegate.clearInstructionLane(reason:)`経由（内部で`displayCoordinator.clear(.instructionChip, reason:)`も呼ぶ）に置き換え。当初案の「`DisplayCoordinator`が指示4〜7変数そのものを持つ」形ではなく、変数はAppDelegate側に残したまま単一リセット関数に集約する形になった（coordinatorはAppDelegateの参照を持たないため、変数そのものの移動は後続スライスの範囲） | `handleInstructionCandidate`空候補分岐、`healthTick`指示TTL、`hideAllOverlays`、`stopInput` の4箇所＋新規`AppDelegate.clearInstructionLane`＋`DisplayCoordinator.clear`実装 | 実績: 4箇所の手書き部分を関数呼び出しに置換、`clearInstructionLane`本体+約20行、`DisplayCoordinator.clear`実装+約10行 | 新規回帰テスト`testDisplayCoreSlice3ClearInstructionLaneResetsAllStamps`/`...IsIdempotentWhenNothingActive`（ReadingCleanupTests.swift）＋`DisplayCoordinatorTests.swift`（世代カウンタ・スロット独立性）。`swift build`／`swift test`全件（127実行/19 skip/0 failure）確認済み。実画面は未確認（「直した」とは言わない） |
 | 4 | 読む/メニュー/電話/本レーンの正規クリアを統合（`clearReadingDisplay`のみ、`clearPlates`は次に分離） | `clearReadingDisplay`(main.swift:4551) | +30〜50（coordinator側のスロット状態を書くロジックを集約する分、呼び出し側はほぼ変わらず） | 8スタンプ全リセットを検証する新規テスト（addendum75のテストと同趣旨）＋`swift test`全件 |
 | 5 | `clearPlates`（`PlateTracker`の呼び出し自体はコード上に残るが、唯一の起動経路`startPlateTracking`がmain.swiftのどこからも呼ばれておらず到達不能＝実質dead code）も同じ経路に統合し、重複実装を解消 | `clearPlates`(main.swift:5977) | +10〜20（スライス4の器を再利用するだけ） | `clearPlates`自体は`trackPlatesTick`(main.swift:5596)から呼ばれる関数として存在するが、`startPlateTracking`の呼び出し元が無いため`trackPlatesTick`ごと到達不能。ビルドが通ること＋既存の無関係テストが崩れないことのみ確認すればよい（実動作への影響がそもそも無い） |
 | 6 | ドリフト補正の一本化（§6.7）: 電話・メニューのインライン実装を`refreshedInstructionBlocks`系の共有関数に載せ替え | `reconcilePhone`内インライン比較(main.swift:5734-5851付近)、`maybeAutoRead`内インライン比較(メニュー分岐) | 置き換えで正味-20〜-30（共有関数呼び出しに差し替え） | 既存の電話/メニュードリフトテストがあれば流用、無ければ座標を0.012/0.02の境界値で動かす新規テスト。**実画面A/B**が必要（閾値は同じでも実装経路が変わるため、挙動が変わっていないことを目で確認してからのみ「直った」と言える） |
