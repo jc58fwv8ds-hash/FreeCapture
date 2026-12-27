@@ -11,9 +11,19 @@ import AVFoundation
 final class ReadingOverlayWindow: NSPanel {
     private let labelsView = ReadingLabelsView()
 
-    init(over contentRect: NSRect) {
+    /// `tracksChipObstacles`: whether this window's chip positions feed
+    /// `chipRectsForObstacles()`. `readingOverlay` and `instructionOverlay`
+    /// (main.swift) are two instances of this class, but `ReadingLabelsView`
+    /// mirrors its drawn chip rects into one class-level `static var`
+    /// (`mirroredChipRects`) — display-core-inventory.md §9.1 H1. Only one
+    /// instance may own that write, or whichever window drew most recently
+    /// wins and the intended direction (instruction chips avoiding gameplay
+    /// reading chips, main.swift:4071) silently breaks whenever the other
+    /// window's own draws are more frequent.
+    init(over contentRect: NSRect, tracksChipObstacles: Bool = true) {
         super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
+        labelsView.isReadingLane = tracksChipObstacles
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -82,7 +92,7 @@ final class ReadingOverlayWindow: NSPanel {
     override func orderOut(_ sender: Any?) {
         super.orderOut(sender)
         Self.setPlates([])
-        ReadingLabelsView.clearChipRects()
+        if labelsView.isReadingLane { ReadingLabelsView.clearChipRects() }
     }
 
     func show(blocks: [(source: String, translation: String, bounds: CGRect)],
@@ -202,6 +212,16 @@ final class ReadingLabelsView: NSView {
         chipRectsLock.lock(); mirroredChipRects = []; chipRectsLock.unlock()
     }
 
+    /// True for the window whose chip rects `mirroredChipRects` is allowed
+    /// to carry (set once at init by `ReadingOverlayWindow`, never mutated
+    /// after). `mirroredChipRects` is a class-level `static var` shared by
+    /// every `ReadingLabelsView` instance, but only `readingOverlay`'s
+    /// gameplay chips are meant to be exposed through it — `instructionOverlay`
+    /// is the sole reader (main.swift:4071, via `chipRectsForObstacles()`) and
+    /// must never also be a writer, or it reads back its own last draw
+    /// instead of the reading overlay's (display-core-inventory.md §9.1 H1).
+    var isReadingLane = true
+
     /// Bounds of every OCR block on the screen, translated or not:
     /// chips must not cover any of this text.
     var obstacleBounds: [CGRect] = []
@@ -214,12 +234,18 @@ final class ReadingLabelsView: NSView {
         if !plates.isEmpty {
             PhonePlates.draw(plates.map { $0.shifted(plateOffset) },
                              in: AVMakeRect(aspectRatio: videoSize, insideRect: bounds))
-            Self.clearChipRects()
+            if isReadingLane { Self.clearChipRects() }
             return
         }
-        guard !items.isEmpty else { Self.clearChipRects(); return }
+        guard !items.isEmpty else {
+            if isReadingLane { Self.clearChipRects() }
+            return
+        }
         let videoRect = AVMakeRect(aspectRatio: videoSize, insideRect: bounds)
-        guard videoRect.width > 0, videoRect.height > 0 else { Self.clearChipRects(); return }
+        guard videoRect.width > 0, videoRect.height > 0 else {
+            if isReadingLane { Self.clearChipRects() }
+            return
+        }
         // +0.5 pt over the original scale (user request 2026-11-28:
         // the chips read slightly small at TV distance).
         let font = NSFont.systemFont(ofSize: max(12, min(16.5, bounds.width / 78 + 0.5)) * DisplaySettings.readingScale,
@@ -356,8 +382,10 @@ final class ReadingLabelsView: NSView {
         // Keep what was drawn now; forget spots unused for a minute.
         remembered = remembered.filter { now.timeIntervalSince($0.value.seenAt) < 60 }
         for (key, value) in drawnKeys { remembered[key] = value }
-        Self.chipRectsLock.lock()
-        Self.mirroredChipRects = drawnKeys.values.map(\.rect)
-        Self.chipRectsLock.unlock()
+        if isReadingLane {
+            Self.chipRectsLock.lock()
+            Self.mirroredChipRects = drawnKeys.values.map(\.rect)
+            Self.chipRectsLock.unlock()
+        }
     }
 }

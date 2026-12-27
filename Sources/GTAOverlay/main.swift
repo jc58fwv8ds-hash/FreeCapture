@@ -1605,7 +1605,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         preview.makeKeyAndOrderFront(nil)
         overlay = OverlayWindow(over: preview.contentRect(forFrameRect: preview.frame))
         readingOverlay = ReadingOverlayWindow(over: preview.contentRect(forFrameRect: preview.frame))
-        instructionOverlay = ReadingOverlayWindow(over: preview.contentRect(forFrameRect: preview.frame))
+        // tracksChipObstacles: false — display-core-inventory.md §9.1 H1.
+        // instructionOverlay is the sole reader of chipRectsForObstacles()
+        // (main.swift:4071); it must not also write mirroredChipRects or it
+        // reads back its own last-drawn chips instead of readingOverlay's.
+        instructionOverlay = ReadingOverlayWindow(over: preview.contentRect(forFrameRect: preview.frame),
+                                                   tracksChipObstacles: false)
 
         let generation = inputGeneration
         source.onResult = { [weak self] result, seconds in

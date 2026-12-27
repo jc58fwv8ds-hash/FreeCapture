@@ -1248,4 +1248,60 @@ final class ReadingCleanupTests: XCTestCase {
             try JSONSerialization.jsonObject(with: Data($0)) as! [String: Any]
         }.filter { $0["phase"] as? String == "fast_path_flushed_at_stop" }
     }
+
+    /// display-core-inventory.md §9.1 H1: `readingOverlay` and
+    /// `instructionOverlay` are two `ReadingOverlayWindow` instances, but
+    /// `ReadingLabelsView.mirroredChipRects` used to be a class-level
+    /// `static var` both instances' `draw()` wrote into — whichever window
+    /// drew most recently won, so `chipRectsForObstacles()` (read only by
+    /// the instruction-chip lane, main.swift:4071, to avoid the reading
+    /// lane's gameplay chips) could return the instruction lane's own last
+    /// chips instead. Boundary: the instruction lane drawing AFTER the
+    /// reading lane must not change what `chipRectsForObstacles()` reports.
+    func testInstructionLaneDrawDoesNotOverwriteReadingLaneChipRects() throws {
+        let frame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let reading = ReadingOverlayWindow(over: frame)
+        let instruction = ReadingOverlayWindow(over: frame, tracksChipObstacles: false)
+        let videoSize = CGSize(width: 1920, height: 1080)
+
+        reading.show(blocks: [(source: "ZOOM", translation: "ズーム",
+                               bounds: CGRect(x: 0.10, y: 0.10, width: 0.05, height: 0.03))],
+                     videoSize: videoSize)
+        _ = try XCTUnwrap(reading.snapshotImage())
+        let afterReadingDrew = ReadingOverlayWindow.chipRectsForObstacles()
+        XCTAssertFalse(afterReadingDrew.isEmpty, "reading lane's own chip should register as an obstacle")
+
+        instruction.show(blocks: [(source: "GO", translation: "行け",
+                                   bounds: CGRect(x: 0.70, y: 0.70, width: 0.05, height: 0.03))],
+                          videoSize: videoSize)
+        _ = try XCTUnwrap(instruction.snapshotImage())
+
+        XCTAssertEqual(ReadingOverlayWindow.chipRectsForObstacles(), afterReadingDrew,
+                        "instruction lane's draw must not clobber the reading lane's mirrored chip rects")
+    }
+
+    /// Same boundary, the other direction: closing the instruction window
+    /// (main.swift's `clearInstructionLane`, among others, calls
+    /// `orderOut` on it) must not clear the reading lane's chip rects —
+    /// only the reading lane's own `orderOut` may.
+    func testInstructionLaneOrderOutDoesNotClearReadingLaneChipRects() throws {
+        let frame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let reading = ReadingOverlayWindow(over: frame)
+        let instruction = ReadingOverlayWindow(over: frame, tracksChipObstacles: false)
+        let videoSize = CGSize(width: 1920, height: 1080)
+
+        reading.show(blocks: [(source: "ZOOM", translation: "ズーム",
+                               bounds: CGRect(x: 0.10, y: 0.10, width: 0.05, height: 0.03))],
+                     videoSize: videoSize)
+        _ = try XCTUnwrap(reading.snapshotImage())
+        let afterReadingDrew = ReadingOverlayWindow.chipRectsForObstacles()
+        XCTAssertFalse(afterReadingDrew.isEmpty)
+
+        instruction.orderOut(nil)
+        XCTAssertEqual(ReadingOverlayWindow.chipRectsForObstacles(), afterReadingDrew)
+
+        reading.orderOut(nil)
+        XCTAssertTrue(ReadingOverlayWindow.chipRectsForObstacles().isEmpty,
+                      "the reading lane's own orderOut still clears its chip rects")
+    }
 }

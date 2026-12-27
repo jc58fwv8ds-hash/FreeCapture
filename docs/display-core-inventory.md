@@ -460,6 +460,40 @@ addendum 58の意図（ReadingOverlay.swift:59-64のコメント、main.swift:61
 現状の診断ログ（fab77a8でwindow/generationは追加済みだが座標は一切記録されない、§0のインベントリ通り）だけでは
 画面上の重なりそのものは確認できないため、この切り分けはログではなく**実画面のスクリーンショット**が必須。
 
+**H1確定・最小修正（2026-12-28 08:1x、コード変更あり、実画面未確認）**: file:lineで確定——
+`mirroredChipRects`の書き手は`ReadingLabelsView.draw()`（ReadingOverlay.swift、クラス単位`static var`、全インスタンス
+共有）の1箇所のみだが、`readingOverlay`/`instructionOverlay`という**別インスタンス2つ**がそれぞれ独立に`draw()`を
+呼ぶ（main.swift:1607/1608でインスタンス化、show(blocks:)経由でneedsDisplay→描画）。読み手は`chipRectsForObstacles()`
+→`currentChipRects()`、呼び出しは`scanForInstruction`内main.swift:4071の1箇所のみで、`instructionObstacles`
+（instructionOverlayが自分のチップ配置で避けるべき障害物）を組み立てるのに使う。つまり**意図された読み手は
+instructionOverlay側だけ**。ところが修正前は両インスタンスの`draw()`が同じ`static var`に書き込んでいたため、
+instructionOverlay自身の直近の描画が走った直後は、instructionObstaclesがreadingOverlayのゲームプレイチップ位置
+ではなく**instructionOverlay自身の直前の位置**を読み戻す——addendum 58が意図した「指示チップが読むチップを避ける」
+方向が、instructionOverlay側の描画頻度がreadingOverlay側より高い限り実効を失う。直近コミット（474b096、OCRポーリング
+250ms→150ms）はinstructionOverlay側（scanForInstruction）の描画頻度をさらに上げており、この静かな無効化がより
+頻繁に起こる方向の変更だった。H2（showPlatesがmirroredChipRectsを一切書かない）は現行コードでも再確認済み、変更なし
+（この修正はH1のみを対象とし、H2の「プレート表示中は回避機構が構造的に無い」という既存ギャップは意図的に手を
+付けていない）。
+
+修正: `ReadingLabelsView`に`var isReadingLane = true`を追加し、`draw()`内の`mirroredChipRects`書き込みと3箇所の
+`clearChipRects()`呼び出し、および`ReadingOverlayWindow.orderOut()`の`clearChipRects()`呼び出しを
+`if isReadingLane { ... }`でガード。`ReadingOverlayWindow.init(over:tracksChipObstacles:)`に新パラメータ
+（デフォルト`true`、既存呼び出し全て無変更）を追加し、main.swift:1608の`instructionOverlay`生成だけ
+`tracksChipObstacles: false`を渡す。これでinstructionOverlay側の`draw()`/`orderOut()`は共有staticに一切触れなく
+なり、唯一の書き手はreadingOverlayに固定される——描画順序・座標系・既存の避け合いの意図（レーン間の相互参照）は
+変更していない。
+
+境界テスト2件を追加（Tests/GTAOverlayTests/ReadingCleanupTests.swift、addendum 75の`AppDelegate()`直接
+インスタンス化パターンに倣い、`ReadingOverlayWindow`を直接生成——`cacheDisplay`/`snapshotImage()`経由で`draw()`を
+同期的に強制実行できることを確認済み。既存のPanelBurnInRenderTests等は同じ手法をGTA_BURN_PNG環境変数でスキップ
+ゲートしているが、今回はアサーションのみで画像出力は不要なためスキップなしで常時実行）:
+`testInstructionLaneDrawDoesNotOverwriteReadingLaneChipRects`（instructionOverlayがreadingOverlayの後に描画しても
+`chipRectsForObstacles()`が変化しないこと）と`testInstructionLaneOrderOutDoesNotClearReadingLaneChipRects`
+（instructionOverlay.orderOut()がreadingOverlay側の値をクリアしないが、readingOverlay自身のorderOut()は従来通り
+クリアすること）。修正前のコードに対して両テストが実際に失敗することを一時的な変更で確認済み（1件目:
+instructionの座標が返る、2件目: 空配列になる）。`swift build`クリーン、`swift test`159件実行・19 skipped・
+0 failures。**実画面では未確認**——この修正が実際の二重表示を解消するかどうかはプレイ中の目視でのみ判断できる。
+
 ### 9.2 左右重複
 
 **H1（本命）**: `dedupedBlocks`（main.swift:958、コメント自体が「短い文が左右に"二枚"として割れる」というこの症状
