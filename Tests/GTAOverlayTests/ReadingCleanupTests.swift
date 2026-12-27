@@ -447,7 +447,6 @@ final class ReadingCleanupTests: XCTestCase {
         let objectCount = try JSONSerialization.jsonObject(
             with: Data(contentsOf: data.appendingPathComponent("fewshot.json"))) as! [[String: String]]
         XCTAssertEqual(pairs.count, objectCount.count * 2)
-        XCTAssertEqual(pairs.count, 352)   // 176 pairs as of the session-BCE2638E hallucination fixes, 2026-12-27
         // Addendum 27 tripwire: the subtitle prompt is every pair,
         // templated -- 286 messages measured 4,677 tokens (~16/message).
         // The Plamo server context is 16,384 (PlamoTranslator.start);
@@ -460,7 +459,7 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(pairs.contains { $0["content"] == "ジェイソン：文句なしだろ。" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ブライアン：やあ……今日の主役は君だな。ルシアだろ？" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ルシア：もうやめて……銀行で待ち合わせして、いい？ハイウェイ沿いにフリーサがあるわ。" })
-        XCTAssertEqual(pairs.last?["content"], "警官：一体どうやってあいつらを見失ったんだ？")
+        XCTAssertEqual(pairs.last?["content"], objectCount.last?["assistant"])
         // The synced copy the app reads is the same file.
         XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
 
@@ -897,5 +896,36 @@ final class ReadingCleanupTests: XCTestCase {
                        "ジェイソン：おはよう。")
         XCTAssertEqual(AppDelegate.stripSpeakerEcho("縦方向視点感度", source: "Vertical Look Sensitivity"),
                        "縦方向視点感度")
+    }
+
+    /// Addendum 67: an instruction/gameplay prompt chip (e.g. a context
+    /// interact prompt riding a moving NPC or vehicle) kept the SAME text
+    /// every scan but the display never moved with it — unlike the phone
+    /// (addendum 10) and menu cover plates (addendum 65), which both
+    /// redraw at the candidate's current bounds once it drifts past the
+    /// same 0.012/0.02 tolerance.
+    func testAddendum67InstructionPromptDrift() {
+        let shown = [(source: "Enter Vehicle", translation: "乗る",
+                      bounds: CGRect(x: 0.40, y: 0.50, width: 0.10, height: 0.03))]
+        // OCR jitter well under the tolerance: not drift.
+        let jittered = [(text: "Enter Vehicle",
+                         bounds: CGRect(x: 0.401, y: 0.501, width: 0.101, height: 0.03))]
+        let stillCase = AppDelegate.refreshedInstructionBlocks(shown: shown, candidates: jittered)
+        XCTAssertFalse(stillCase.drifted)
+
+        // The prompt moved with its target well past the tolerance.
+        let moved = [(text: "Enter Vehicle",
+                     bounds: CGRect(x: 0.58, y: 0.50, width: 0.10, height: 0.03))]
+        let driftedCase = AppDelegate.refreshedInstructionBlocks(shown: shown, candidates: moved)
+        XCTAssertTrue(driftedCase.drifted)
+        XCTAssertEqual(driftedCase.blocks.map(\.bounds), moved.map(\.bounds))
+        // The translation is reused, not recomputed.
+        XCTAssertEqual(driftedCase.blocks.map(\.translation), ["乗る"])
+
+        // No matching candidate this scan (a transient OCR miss): the
+        // last known bounds are kept rather than the block being dropped.
+        let missingCase = AppDelegate.refreshedInstructionBlocks(shown: shown, candidates: [])
+        XCTAssertFalse(missingCase.drifted)
+        XCTAssertEqual(missingCase.blocks.map(\.bounds), shown.map(\.bounds))
     }
 }

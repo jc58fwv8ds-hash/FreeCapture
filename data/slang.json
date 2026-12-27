@@ -16803,5 +16803,11 @@
     "from": "putting out an apb",
     "to": "issuing a wanted bulletin",
     "note": "APB(全方面手配)を出す、の意味。session-BCE2638E live 2026-12-26: 「APBを撃つ」と誤訳（put out を撃つと誤認）"
+  },
+  {
+    "from": "get off our ass",
+    "to": "stop bothering/pressuring us",
+    "context": true,
+    "note": "\"get off (someone's) ass\" = 構うのをやめさせる、しつこくされるのをやめさせる、の意味。session-4FB48F2F live 2026-12-26: \"Talk to that manager lady. Get her off our ass.\"が「あの店長さんに話して。さっさと追い出して。」（店長を追い出す、の意味）と誤訳。相手を立ち退かせる・解雇するという意味ではない"
   }
 ]

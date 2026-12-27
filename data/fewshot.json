@@ -742,5 +742,15 @@
     "user": "Police: How the hell did we lose 'em?",
     "assistant": "警官：一体どうやってあいつらを見失ったんだ？",
     "note": "session-BCE2638E live 2026-12-26 11:30:29 (id 495): 無関係な「朝か。」という訳が返り、speaker_unifiedログは生出力の話者が「ジェイソン」だったことを示す（Policeではない）。短い文脈なし台詞での話者/内容ハルシネーションを抑えるための例。新規推論で起きた（translation_startedのみ、subtitle_translation_reusedなし）ためキャッシュ衝突ではない"
+  },
+  {
+    "user": "PILOT\nWANTED\nAT THE MCKITTRICK FARM\nCASH PAID. EXPERIENCE IS\nNECESSARY\nASK FOR KYLE",
+    "assistant": "パイロット\n求人\nマクキットリック農場にて\n報酬あり。経験者\n優遇\nカイルまで",
+    "note": "reading-mode session-9323D9DC/88CD12ED/A21F6CD2 live 2026-12-26: 同じ求人ポスターのブロック訳が複数セッションで「PILOT」を「海賊」（pirateの意味）に誤訳、または「AT」を単独の動詞のように「到着」と直訳し「THE MCKITTRICK FARM」を英語のまま残す、という2種の崩れを繰り返した。ブロック全体の正しい訳を安定させるための例"
+  },
+  {
+    "user": "Resident: C mon.",
+    "assistant": "住人：なあ、頼むよ。",
+    "note": "session-7F4669B3 live 2026-12-26 12:17:20 (id 3): OCRで\"C'mon\"が\"C mon\"と欠けた状態で来た際、無関係な「住人：おはよ。」という訳が返った（新規推論、translation_startedのみでキャッシュ再利用ではない）。文脈は直前に懇願されている場面（\"Will you at least think about it?\"）"
   }
 ]
