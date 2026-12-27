@@ -682,5 +682,55 @@
   {
     "user": "Jason: Morning.",
     "assistant": "ジェイソン：おはよう。"
+  },
+  {
+    "user": "Cop: My name is Sergeant Galecki.",
+    "assistant": "警官：俺の名前はガレッキ軍曹だ。",
+    "note": "session-BCE2638E live 2026-12-26: 「俺の名前はセレガント・ガレッキだ」と誤訳（Sergeant を名前の一部として音訳）。同じセッション内の「Sergeant Galecki」は別箇所で「ガレッキー巡査部長」と正しく訳されており、この一件だけの崩れ"
+  },
+  {
+    "user": "Dispatch: Four-five-one, what is your location?",
+    "assistant": "通信指令：451、現在地は？",
+    "note": "session-BCE2638E live 2026-12-26: 「4時5時1分、現在地は？」と誤訳（コールサインの数字を時刻として解釈）"
+  },
+  {
+    "user": "Jason: Cuffs, huh?",
+    "assistant": "ジェイソン：手錠か。",
+    "note": "session-BCE2638E live 2026-12-26: 「口髭か。」と誤訳（手錠と口髭の混同）"
+  },
+  {
+    "user": "Jason: Lu... I'm gonna pass out any second, I can feel it.",
+    "assistant": "ジェイソン：ル……もう気絶しそう。感じるぞ。",
+    "note": "session-BCE2638E live 2026-12-26: 同じセリフの別の一件が「もう二度と気絶しねえぞ」と意味が反転して誤訳された。正しい訳（本例）を安定させるための例"
+  },
+  {
+    "user": "Lucia: It wasn't us! It wasn't fuckin' us!",
+    "assistant": "ルシア：私たちじゃない！クソ、私たちじゃないんだから！",
+    "note": "session-BCE2638E live 2026-12-26: 「私たちをクソったれに騙したんじゃないんだから！」と誤訳（原文にない「騙した」を創作）"
+  },
+  {
+    "user": "Méndez: Listen, why don't we take all of this shit down to the station?",
+    "assistant": "メンデス：なあ、これ全部署に持っていかないか？",
+    "note": "session-BCE2638E live 2026-12-26: 「駅？」と誤訳（警察署ではなく鉄道駅と誤認）"
+  },
+  {
+    "user": "Méndez: You call this place secure?",
+    "assistant": "メンデス：ここが安全だって言うのか？",
+    "note": "session-BCE2638E live 2026-12-26: 「ここを保護観察官って呼んでるのか？」と誤訳（secure と全く無関係な語に変換）"
+  },
+  {
+    "user": "Jason: they're not coming to arrest us, you understand?",
+    "assistant": "ジェイソン：俺たちを逮捕しに来るわけじゃないぞ、分かったか？",
+    "note": "session-BCE2638E live 2026-12-26: 同じセリフの別の一件が「来る奴はいなかったぞ」と過去形に変わって誤訳された。現在形を安定させるための例"
+  },
+  {
+    "user": "[suspenseful music]",
+    "assistant": "［緊迫した音楽］",
+    "note": "reading-mode session-BCE2638E live 2026-12-26: 「［物憂げな音楽］」と誤訳（suspenseful を melancholic 方向の語に取り違え）。本来は字幕用ノイズ除去の対象だが、読み取りモードでは除去されず翻訳に渡っていた"
+  },
+  {
+    "user": "BROWSE",
+    "assistant": "ブラウズ",
+    "note": "reading-mode session-BCE2638E live 2026-12-26: 単独のUIラベルが「ロースター」と誤訳された（browse と roast/roaster の混同）"
   }
 ]

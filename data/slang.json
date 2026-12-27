@@ -16771,5 +16771,37 @@
     "context": true,
     "note": "ギャング用語（ミズーリ州ハイウェイパトロールの用語集）。この意味で使われているときだけ。普通の意味ならそのまま訳す",
     "source": "Missouri State Highway Patrol SHP-543C"
+  },
+  {
+    "from": "piece",
+    "to": "拳銃",
+    "context": true,
+    "note": "銃を指すスラング（\"don't pull your piece\"）。session-BCE2638E live 2026-12-26: 「それから、部品を抜くなよ」と誤訳（機械部品と誤認）。機械部品や断片の意味ならそのまま「部品」等で訳す"
+  },
+  {
+    "from": "negative",
+    "to": "否定（いいえ、違うの意味）",
+    "context": true,
+    "note": "無線用語。\"Negative, repeat Negative on Galecki\" = ガレッキではない、の意味。session-BCE2638E live 2026-12-26: 「陰性」（医療検査の意味）と誤訳。医療検査の文脈でのみ「陰性」と訳す"
+  },
+  {
+    "from": "officer down",
+    "to": "an officer has been shot",
+    "note": "警察無線の決まり文句（負傷者発生の意味）。session-BCE2638E live 2026-12-26: 3件で3通りの誤訳（「警官、降りろ」「警官、伏せろ」「警官を呼んだぞ」）、いずれも負傷の意味を取れていなかった"
+  },
+  {
+    "from": "weapons hot",
+    "to": "weapons are armed and ready to fire",
+    "note": "軍警察無線の決まり文句。session-BCE2638E live 2026-12-26: 同一セリフの3件中1件が「武器、熱球」と誤訳（hot を熱と直訳）"
+  },
+  {
+    "from": "fuckin a",
+    "to": "hell yeah",
+    "note": "強い同意を表すスラング（\"Fuckin' A!\"）。session-BCE2638E live 2026-12-26: 「クソッ® A！」とOCRの®記号ごと直訳失敗"
+  },
+  {
+    "from": "putting out an apb",
+    "to": "issuing a wanted bulletin",
+    "note": "APB(全方面手配)を出す、の意味。session-BCE2638E live 2026-12-26: 「APBを撃つ」と誤訳（put out を撃つと誤認）"
   }
 ]
