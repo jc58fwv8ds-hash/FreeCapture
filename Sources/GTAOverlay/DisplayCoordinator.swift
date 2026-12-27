@@ -68,3 +68,40 @@ final class DisplayCoordinator {
         true
     }
 }
+
+/// Phase 2, slice 7 (docs/display-core-inventory.md §8, §6.6): names the
+/// §3.2 judgment a call site's own inline verdict came from, so the
+/// comparison log below carries which of the five algorithms is being
+/// echoed rather than just a bare bool. `screenKindTracker.stable` (§3.2
+/// #5) has no case of its own here — it is never itself the answer to
+/// "is this slot still valid," only an input `revalidateReadingChips`
+/// reads on the way to its own verdict (the `screenKindDebounce` case
+/// below *is* that reading, not a sixth judgment).
+enum ReadingValidityJudgment: String {
+    /// §3.2 #1's book/phone short-circuit (`screenKindTracker.stable`).
+    case screenKindDebounce
+    /// §3.2 #1's generic 14-consecutive-miss fingerprint path.
+    case fingerprintMissCount
+    /// §3.2 #2: `maybeAutoRead`'s own jaccard/containment hold.
+    case continuationOverlap
+    /// §3.2 #3: `reconcilePhone`/the menu-drift branch's bounds comparison.
+    case boundsDrift
+    /// §3.2 #4: `healthTick`'s 15 s TTL.
+    case validationTTL
+}
+
+extension DisplayCoordinator {
+    /// Echoes `verdict` — the value the call site already computed through
+    /// its own, still-authoritative inline logic — unchanged. The
+    /// coordinator does not hold the fingerprint/bounds/timestamp state
+    /// those five judgments actually read (slices 3-5 only unified each
+    /// lane's *clear*, not its *read* — see §3.1's slice-4 note), so it has
+    /// nothing independent to decide with yet; this exists only so call
+    /// sites have one named entry point to log against before a later
+    /// slice gives it real state and lets it decide unaided. Always equal
+    /// to its own input by construction — a mismatch in the log would mean
+    /// a bug in the call site's own log statement, not a real disagreement.
+    func isStillValid(by judgment: ReadingValidityJudgment, echoing verdict: Bool) -> Bool {
+        verdict
+    }
+}

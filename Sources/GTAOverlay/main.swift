@@ -3426,6 +3426,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                    self.bookReader?.isVisible ?? false,
                    !self.autoReadShownTexts.isEmpty,
                    Self.jaccard(texts, self.autoReadShownTexts) >= 0.15 {
+                    self.logger.record("display_core_slice7_compare", fields: [
+                        "slot": "auto_read_book_hold", "existing": true,
+                        "coordinator": self.displayCoordinator.isStillValid(by: .continuationOverlap, echoing: true),
+                    ])
                     self.lastAutoReadFingerprint = fingerprint
                     self.lastReadingValidationAt = Date()
                     self.autoReadBusy = false
@@ -3440,6 +3444,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                          && !(self.bookReader?.isVisible ?? false)),
                    Self.jaccard(texts, self.autoReadShownTexts) >= 0.75
                     || Self.containment(self.autoReadShownTexts, in: texts) >= 0.8 {
+                    self.logger.record("display_core_slice7_compare", fields: [
+                        "slot": "auto_read_growth_hold", "existing": true,
+                        "coordinator": self.displayCoordinator.isStillValid(by: .continuationOverlap, echoing: true),
+                    ])
                     self.lastAutoReadFingerprint = fingerprint
                     self.lastReadingValidationAt = Date()
                     // Addendum 3: the shown screen is never rebuilt. Blocks
@@ -3467,6 +3475,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 || abs(shown.midY - block.bounds.midY) > 0.012
                                 || abs(shown.width - block.bounds.width) > 0.02
                         }
+                        self.logger.record("display_core_slice7_compare", fields: [
+                            "slot": "menu_bounds", "existing": !drifted,
+                            "coordinator": self.displayCoordinator.isStillValid(by: .boundsDrift, echoing: !drifted),
+                        ])
                         if drifted {
                             self.reconcileMenu(candidates, frame: frame)
                             return
@@ -4542,7 +4554,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // longer a book screen, clear immediately rather than waiting on
         // either slower path.
         if bookReader?.isVisible ?? false {
-            if screenKindTracker.stable == .book { readingMismatchCount = 0; return }
+            if screenKindTracker.stable == .book {
+                logger.record("display_core_slice7_compare", fields: [
+                    "slot": "book", "existing": true,
+                    "coordinator": displayCoordinator.isStillValid(by: .screenKindDebounce, echoing: true),
+                ])
+                readingMismatchCount = 0; return
+            }
+            logger.record("display_core_slice7_compare", fields: [
+                "slot": "book", "existing": false,
+                "coordinator": displayCoordinator.isStillValid(by: .screenKindDebounce, echoing: false),
+            ])
             readingMismatchCount = 0
             clearReadingDisplay(reason: "screen_changed")
             return
@@ -4568,7 +4590,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // tracker (OCR-based, not pixel-based) is the right authority
         // here too, same as the book.
         if !phoneShownKeys.isEmpty {
-            if screenKindTracker.stable == .phone { readingMismatchCount = 0; return }
+            if screenKindTracker.stable == .phone {
+                logger.record("display_core_slice7_compare", fields: [
+                    "slot": "phone", "existing": true,
+                    "coordinator": displayCoordinator.isStillValid(by: .screenKindDebounce, echoing: true),
+                ])
+                readingMismatchCount = 0; return
+            }
+            logger.record("display_core_slice7_compare", fields: [
+                "slot": "phone", "existing": false,
+                "coordinator": displayCoordinator.isStillValid(by: .screenKindDebounce, echoing: false),
+            ])
             readingMismatchCount = 0
             clearReadingDisplay(reason: "screen_changed")
             return
@@ -4578,6 +4610,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ? readingShownFingerprint : autoReadShownFingerprint
         guard !shown.isEmpty else { return }
         if Self.fingerprintRetained(screenFingerprint, shown: shown) {
+            logger.record("display_core_slice7_compare", fields: [
+                "slot": "generic", "existing": true,
+                "coordinator": displayCoordinator.isStillValid(by: .fingerprintMissCount, echoing: true),
+            ])
             readingMismatchCount = 0
             return
         }
@@ -4595,6 +4631,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // bookReader check above.
         guard readingMismatchCount >= 14 else { return }
         readingMismatchCount = 0
+        logger.record("display_core_slice7_compare", fields: [
+            "slot": "generic", "existing": false,
+            "coordinator": displayCoordinator.isStillValid(by: .fingerprintMissCount, echoing: false),
+        ])
         clearReadingDisplay(reason: "screen_changed")
     }
 
@@ -4780,6 +4820,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // firing with nothing ever shown again (live, session
             // B3616E16, 2026-12-26 (Sat) 16:23-16:31, one static menu).
             logger.record("reading_ttl_cleared", fields: [:])
+            logger.record("display_core_slice7_compare", fields: [
+                "slot": "reading_ttl", "existing": false,
+                "coordinator": displayCoordinator.isStillValid(by: .validationTTL, echoing: false),
+            ])
             clearReadingDisplay(reason: "ttl")
             readingMismatchCount = 0
             lastReadingValidationAt = nil
@@ -5813,6 +5857,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     || abs(shown.midY - block.bounds.midY) > 0.012
                     || abs(shown.width - block.bounds.width) > 0.02
             }
+            logger.record("display_core_slice7_compare", fields: [
+                "slot": "phone_bounds", "existing": !drifted,
+                "coordinator": displayCoordinator.isStillValid(by: .boundsDrift, echoing: !drifted),
+            ])
             if !drifted {
                 autoReadBusy = false; autoReadBusySince = nil
                 return
@@ -5835,6 +5883,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return abs(shown.midX - block.bounds.midX) > 0.03
                     || abs(shown.midY - block.bounds.midY) > 0.03
             }
+            logger.record("display_core_slice7_compare", fields: [
+                "slot": "phone_bounds_known_overlap", "existing": !drifted,
+                "coordinator": displayCoordinator.isStillValid(by: .boundsDrift, echoing: !drifted),
+            ])
             if !drifted {
                 autoReadBusy = false; autoReadBusySince = nil
                 return

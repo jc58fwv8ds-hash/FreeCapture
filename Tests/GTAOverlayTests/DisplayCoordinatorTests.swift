@@ -33,4 +33,21 @@ final class DisplayCoordinatorTests: XCTestCase {
         XCTAssertNotEqual(instructionGeneration, subtitleGeneration)
         XCTAssertFalse(coordinator.state(for: .subtitle).isVisible)
     }
+
+    /// Display-core Phase 2 slice 7 (docs/display-core-inventory.md §8, §6.6):
+    /// `isStillValid(by:echoing:)` echoes the call site's own verdict
+    /// unchanged for every registered judgment — it holds no independent
+    /// state yet (see the type's doc comment), so both boundary values must
+    /// come back exactly as given for all five judgment kinds.
+    func testIsStillValidEchoesVerdictForEveryJudgment() {
+        let coordinator = DisplayCoordinator()
+        let judgments: [ReadingValidityJudgment] = [
+            .screenKindDebounce, .fingerprintMissCount,
+            .continuationOverlap, .boundsDrift, .validationTTL,
+        ]
+        for judgment in judgments {
+            XCTAssertTrue(coordinator.isStillValid(by: judgment, echoing: true))
+            XCTAssertFalse(coordinator.isStillValid(by: judgment, echoing: false))
+        }
+    }
 }

@@ -335,7 +335,7 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 推測でのコード変更は行わなかった。
 - 実装（コード変更）そのものは本ドキュメントの範囲外。Phase 2 はあくまで設計として記録し、適用は別途の合意を要する。
 
-## 8. Phase 2 実装スライス分解（2026-12-27 23:05、2026-12-28 スライス5まで適用済み）
+## 8. Phase 2 実装スライス分解（2026-12-27 23:05、2026-12-28 スライス5・7適用済み、スライス6は着手見送り）
 
 §6 の設計を、1コミットずつ安全に入れられる8スライスに分解する。スライス1・2（型定義／coordinatorの器、2026-12-28
 時点でHEAD d5c81db）、スライス3（指示レーンのクリア統合）、スライス4（読む/メニュー/電話/本レーンの
@@ -382,8 +382,24 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 - 一方、3箇所はいずれも**辞書引き+真偽値ゲート**の形: `menuShownBounds`/`phoneShownBounds`という`[String: CGRect]`を`.contains { ... guard let shown = dict[key] else { return false } ... }`で走査し、`drifted`という`Bool`だけを得て、真なら再構築処理（`reconcileMenu`呼び出し、または後続の翻訳/再配置ロジック）に分岐する（main.swift:3450-3461、5797-5803、5819-5829）。返ってきた`blocks`リストに相当するものはどこにも存在せず、使われてもいない。
 - この形状差のため、仮に閾値とクロージャだけ注入可能にしても、3箇所とも「存在しない`translation`フィールドにダミー値を詰めてリストを組み立て、関数を呼び、`drifted`だけ取り出して`blocks`は捨てる」という逆に行数が増えるラッパーが要る。スライス6の目的（正味-20〜-30行の重複解消）に反する。
 - 結論: 前回追補の「最小拡張案」（クロージャ+閾値タプル）は閾値/一致判定の差異は解消できても、この辞書 vs リストという構造差は解消しない。3箇所のいずれも「挙動不変と言える範囲での最小拡張載せ替え」の対象にならないと判断し、コード変更は行わなかった。載せ替えるなら「辞書ベースの真偽値ゲート」用の別シグネチャ（例: `driftOccurred(shown: [String: CGRect], candidates:, match:, tolerance:) -> Bool`）を新設する方が筋が良いが、これは§6.7で想定していた「1関数への統合」そのものの見直しになるため、次回の設計判断として持ち越す。
-| 7 | 有効性判定（§6.6）の5判定を`DisplayCoordinator`に**戦略として登録するが、まだ置き換えない**——既存の5判定はそのまま動かし、coordinator側の戦略結果をログだけに出して並走比較する | `revalidateReadingChips`(4463)、`maybeAutoRead`継続判定、`reconcilePhone`/`reconcileMenu`のドリフト判定、`healthTick`TTL、`screenKindTracker` の各呼び出し箇所に1行ずつログ追加 | +30〜40（ログのみ、分岐の置き換えなし） | `swift test`全件＋診断ログで「既存判定とcoordinator判定が食い違うフレーム」が実際に0件(または§3.2が記録した実例と同じ条件でのみ食い違う)ことを数回分のセッションログで確認してから、次のスライスで初めて置き換えを検討する |
+| 7 | **適用済み（2026-12-28）**。有効性判定（§6.6）の5判定を`DisplayCoordinator`に**戦略として登録するが、まだ置き換えない**——既存の5判定はそのまま動かし、coordinator側の戦略結果をログだけに出して並走比較する | `revalidateReadingChips`(main.swift:4516、3箇所: 本/電話の`screenKindTracker`短絡＋汎用14ミス指紋判定)、`maybeAutoRead`継続判定(2箇所: 本保持0.15/成長保持0.75・containment0.8)、menu内インラインドリフト(1箇所、addendum65)、`reconcilePhone`ドリフト(2箇所: 0.012/0.02系と0.03系)、`healthTick`TTL(1箇所) の計9呼び出し箇所に1行ずつログ追加。新規`ReadingValidityJudgment`enum（`DisplayCoordinator.swift`）が5判定のうち4つ（`screenKindDebounce`/`fingerprintMissCount`/`continuationOverlap`/`boundsDrift`/`validationTTL`）を型として登録 | 実績: `DisplayCoordinator.swift`に enum+`isStillValid(by:echoing:)`+約30行のコメント、main.swiftの9箇所に1行(または2行)ずつログ追加、計約40行 | 新規回帰テスト`testIsStillValidEchoesVerdictForEveryJudgment`（`DisplayCoordinatorTests.swift`、5判定全てで`echoing: true/false`境界が素通りすることを確認）。`swift build`／`swift test`全件（146実行/19 skip/0 failure）確認済み。実画面は未確認。ログ自体の中身（実際に食い違うフレームが0件か）は本セッションでは未収集——診断ログの事後解析はこのスライスの範囲外（下記注記） |
 | 8 | ウィンドウ占有の明示化（§6.8）: `currentOwner(of:)`を追加し、`presentReading`/`handleMessageCard`/`showPhone`/`addPlates`が`readingOverlay`/`instructionOverlay`を使う前に申告する形に変更 | `presentReading`(6042)、`handleMessageCard`(5851)、`showPhone`(5925)、`addPlates`(5625) | +20〜30 | 新規テスト（2つのスロットが同一ティックで同じウィンドウを申告したら片方が検出されることをassert）＋実画面（§7で見つかった「地元の安全」とは別件なので、ここでは二重表示の“所有権”面だけを見る） |
+
+**2026-12-28 06:35 再開時、スライス7適用の詳細**:
+
+§3.2の5判定の現在のfile:line（再点検して確定、旧行番号から移動済み）:
+
+1. `revalidateReadingChips`（main.swift:4516）— 本短絡(4544)/電話短絡(4570の少し後)/汎用14ミス指紋判定(4600, 4620)の3経路。
+2. `maybeAutoRead`継続判定 — 本保持jaccard≥0.15（3428付近）／成長保持jaccard≥0.75またはcontainment≥0.8（3441付近）の2経路。
+3. `reconcilePhone`/menu内インラインのドリフト判定 — menu(3463、0.012/0.012/0.02)、`reconcilePhone`の2経路(5853、0.012/0.012/0.02と5876、0.03/0.03)。`reconcileMenu`自体(main.swift:5791)はドリフト判定を持たない（新規メッセージの翻訳＋`presentReading`のみ）——doc表の「reconcileMenu」表記はこの関数ではなく menu内インライン判定（上記）を指していたと確定。
+4. `healthTick`の15秒TTL（main.swift:4800付近、`reading_ttl_cleared`を出す分岐）。
+5. `screenKindTracker.stable`遷移（main.swift:4499で`observe`、4544/4570〜付近で`.book`/`.phone`として参照）。
+
+**登録・ログ追加（4/5件、9呼び出し箇所）**: 上記1〜4の9呼び出し箇所に`DisplayCoordinator.isStillValid(by:echoing:)`（新規、`ReadingValidityJudgment`enumの5ケースのうち`screenKindDebounce`/`fingerprintMissCount`/`continuationOverlap`/`boundsDrift`/`validationTTL`を含む）経由の1行ログ（`display_core_slice7_compare`、フィールド`slot`/`existing`/`coordinator`）を追加。既存の分岐・戻り値・ログイベント名・閾値は一切変更していない——`isStillValid`は呼び出し側が既に計算したbool（`echoing:`引数）をそのまま返すだけで、coordinator自身は5判定が実際に読んでいる指紋・座標・タイムスタンプ状態を一切保持していない（スライス3〜5が統合したのは各レーンの「クリア」だけで「読み取り」側はまだ移していないため——§3.1のスライス4注記のとおり）。したがって今回の「並走比較」は論理的に常に一致する（呼び出し側の値を2回使っているだけ）——これは意図的なスコープ: 今回の目的は「後でcoordinator側に実データを持たせて置き換える」ための名前付き接続点とログ配線を安全に先回りして作ることであり、構造上の不一致を検出する段階はまだ先（coordinatorが独自の指紋/座標を持ってから）。
+
+**見送り（1/5件）**: #5 `screenKindTracker.stable`は、それ単体で「このスロットは今も有効か」という独立した問いに答えていない——#1の本/電話短絡が読む**入力**の一つに過ぎず（#3.2の脚注が既に明記「#2・#3はこれを一切参照しない」）、#5自身に対応する独立のスロット・判定・ログ箇所を作ると実体のない6番目の判定を捏造することになる。`ReadingValidityJudgment.screenKindDebounce`ケースが#1の本/電話短絡（#5を読んだ**結果**）を指す形で代わりに登録しており、#5はこのケースの「入力」として既にログに写っている。独立項目としては見送り、理由をここに記録。
+
+**数字**: 5判定中4件を戦略として型に登録しログ配線（9呼び出し箇所、ログ行は約13行、`DisplayCoordinator.swift`への追加は enum+メソッド+コメントで約35行）、1件（#5）は独立対応付け不可と判断し見送り。新規テスト1件（`testIsStillValidEchoesVerdictForEveryJudgment`、`DisplayCoordinatorTests.swift`）。`swift build`／`swift test`全件（146実行/19 skip/0 failure）確認済み。実画面は未確認——「直った」とは言わない（そもそも挙動は一切変えていない）。ログの実データ（セッションログを集めて実際に食い違いが0件かを確認する作業）は本セッションでは未収集、次回以降の課題として残す。
 
 ### 次回すぐ着手できる最初のスライス（#1）の内容
 
