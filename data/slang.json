@@ -16815,5 +16815,27 @@
     "to": "just sold the last of it / have none left in stock",
     "context": true,
     "note": "\"I'm fresh out\" = 在庫・手持ちが切れた、の意味。session-CF4799BC live 2026-12-27 03:45:08 (id 22): \"Sorry officer, but I'm fresh out.\"が「すみません警官、今ちょうど出たところです」（その場から出て行った、の意味）と誤訳。品切れを意味する慣用句であり、外出の意味ではない"
+  },
+  {
+    "from": "blow me",
+    "to": "screw you (contemptuous dismissal, not literal)",
+    "note": "軽蔑的な拒絶の決まり文句。session-CF4799BC live 2026-12-27 03:46:42 (id 49): \"So you can blow me, princess fucking perfect!\"が「だから息を吹きかけてよ」と直訳され、侮蔑の意味が消えた"
+  },
+  {
+    "from": "on the house",
+    "to": "free of charge, no cost",
+    "note": "店・サービス側の奢り、無料の意味の決まり文句。session-CF4799BC live 2026-12-27 04:25:48 (id 554): \"I'll get your ride registered for you on the house.\"が「家の駐車料金を登録してやるよ」と誤訳（houseを建物の意味に誤認）"
+  },
+  {
+    "from": "hit me back",
+    "to": "call/text me back",
+    "context": true,
+    "note": "折り返し連絡してくれ、の意味。session-CF4799BC live 2026-12-27 04:35:02 (id 583): 留守電メッセージの\"Hit me back if you need something.\"が「何かあれば言い返せ」（口答えしろ、の意味）と誤訳。殴り返す・言い返すの意味ではない"
+  },
+  {
+    "from": "a vet like me",
+    "to": "a veteran (experienced person) like me",
+    "context": true,
+    "note": "ここでの vet は獣医ではなくベテラン（経験者）の意味。session-CF4799BC live 2026-12-27 03:56:22 (id 184): ストリップクラブのダンサーが自分を指して言った\"that's the least you could do for a vet like me\"が「俺みたいな獣医にはそれくらいはしてもらわないとな」と誤訳"
   }
 ]

@@ -787,5 +787,10 @@
     "user": "Vicki: So yeah, wouldn't ring any doorbells if I was you.",
     "assistant": "ヴィッキー：まあ、私ならどのドアベルも鳴らさないわね。",
     "note": "session-CF4799BC live 2026-12-27 04:00:39 (id 229): 否定（wouldn't）が反転し「どのドアベルも鳴らすわよ」と正反対の意味になった"
+  },
+  {
+    "user": "Lucia: and try to get a few grand stacked away.",
+    "assistant": "ルシア：あと、何千ドルか貯めておこうと思って。",
+    "note": "session-CF4799BC live 2026-12-27 04:35:20 (id 587): \"get money stacked away\"（貯金する）が「金をいくらか巻き上げてきて」（人から金を奪う、の意味）と誤訳。留守電で恋人に近況報告している場面で、恐喝の意味ではない"
   }
 ]
