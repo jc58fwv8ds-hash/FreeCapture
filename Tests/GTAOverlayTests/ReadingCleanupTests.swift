@@ -898,7 +898,7 @@ final class ReadingCleanupTests: XCTestCase {
                        "縦方向視点感度")
     }
 
-    /// Addendum 67: an instruction/gameplay prompt chip (e.g. a context
+    /// Addendum 68: an instruction/gameplay prompt chip (e.g. a context
     /// interact prompt riding a moving NPC or vehicle) kept the SAME text
     /// every scan but the display never moved with it — unlike the phone
     /// (addendum 10) and menu cover plates (addendum 65), which both

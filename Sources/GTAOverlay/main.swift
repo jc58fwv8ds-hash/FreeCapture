@@ -1087,6 +1087,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var recentSubtitleLines: [(at: Date, line: String)] = []
     private var instructionTranslatingText = ""
     private var instructionShownText = ""
+    /// The blocks instructionShownText was last drawn with (source,
+    /// translation, bounds) — kept so a prompt whose text stays the same
+    /// (promptMatches keeps returning true) but whose bounds move can be
+    /// redrawn at its current position without a retranslation. Reset
+    /// everywhere instructionShownText is reset.
+    private var instructionShownResults: [(source: String, translation: String, bounds: CGRect)] = []
     /// Identity of the current instruction translation request
     /// (fourth review P1-07). Text similarity cannot identify a
     /// request: a prompt replaced by a similar one (ABA) would
@@ -1376,6 +1382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         instructionRequestID += 1
         instructionTranslatingText = ""
         instructionShownText = ""
+        instructionShownResults = []
         instructionMissCount = 0
         lastAutoReadFingerprint = ""
         readingPanelAutoShown = false
@@ -2728,6 +2735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             instructionOverlay?.orderOut(nil)
             instructionOverlayShown = false
             instructionShownText = ""
+            instructionShownResults = []
             instructionBounds = []
         }
     }
@@ -3899,6 +3907,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         instructionOverlay?.orderOut(nil)
                         instructionOverlayShown = false
                         instructionShownText = ""
+                        instructionShownResults = []
                         instructionBounds = []
                         logger.record("instruction_cleared", fields: [:])
                     }
@@ -3921,6 +3930,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         instructionMissCount = 0
         if Self.promptMatches(text, instructionShownText) {
             instructionCandidateText = text
+            // Addendum 68: the same prompt text stays matched here
+            // indefinitely while a camera pan or a moving target (a
+            // vehicle door, an NPC) carries the prompt's actual on-screen
+            // position away from where it was first drawn — phone plates
+            // (addendum 10) and menu cover plates (addendum 65) both got
+            // this same drift correction; the instruction/chip overlay
+            // never did, because this early return only ever compared
+            // text and discarded the candidate's current bounds.
+            let refreshed = Self.refreshedInstructionBlocks(shown: instructionShownResults, candidates: candidates)
+            if refreshed.drifted {
+                alignOverlay()
+                instructionOverlay?.show(blocks: refreshed.blocks, videoSize: videoSize,
+                                         obstacles: instructionObstacles)
+                instructionBounds = refreshed.blocks.map(\.bounds)
+                instructionShownResults = refreshed.blocks
+                alignOverlay()
+                logger.record("instruction_redrifted", fields: ["blocks": refreshed.blocks.count])
+            }
             return
         }
         // Already being translated: keep the candidate fresh
@@ -4021,6 +4048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     return
                 }
                 self.instructionShownText = text
+                self.instructionShownResults = results
                 self.instructionTranslatingText = ""
                 // Addendum 9: align BEFORE the show orders the window
                 // front, not after (the post-show call below stays as
@@ -4470,6 +4498,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             instructionOverlayShown = false
             instructionRequestID += 1
             instructionShownText = ""
+            instructionShownResults = []
+            instructionBounds = []
             instructionTranslatingText = ""
             instructionCandidateText = ""
             instructionMissCount = 0
@@ -4796,6 +4826,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let wb = Set(b.lowercased().components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty })
         guard !wa.isEmpty, !wb.isEmpty else { return false }
         return Double(wa.intersection(wb).count) / Double(wa.union(wb).count) >= 0.6
+    }
+
+    /// Addendum 68: refreshes an already-shown instruction prompt's
+    /// blocks to the bounds its matching candidate has NOW, the same
+    /// tolerance reconcilePhone (addendum 10) and reconcileMenu
+    /// (addendum 65) already use for their own drift correction (0.012
+    /// center, 0.02 width) — kept as one shared bar rather than a new
+    /// one invented for this third path. A shown block with no
+    /// same-source candidate this scan (the OCR briefly missed a line)
+    /// keeps its last known bounds rather than being dropped.
+    static func refreshedInstructionBlocks(
+        shown: [(source: String, translation: String, bounds: CGRect)],
+        candidates: [(text: String, bounds: CGRect)]
+    ) -> (blocks: [(source: String, translation: String, bounds: CGRect)], drifted: Bool) {
+        var drifted = false
+        let blocks = shown.map { item -> (source: String, translation: String, bounds: CGRect) in
+            guard let candidate = candidates.first(where: { $0.text == item.source }) else { return item }
+            if abs(item.bounds.midX - candidate.bounds.midX) > 0.012
+                || abs(item.bounds.midY - candidate.bounds.midY) > 0.012
+                || abs(item.bounds.width - candidate.bounds.width) > 0.02 {
+                drifted = true
+            }
+            return (source: item.source, translation: item.translation, bounds: candidate.bounds)
+        }
+        return (blocks, drifted)
     }
 
     /// One fingerprint unit: a text line with the quantized
