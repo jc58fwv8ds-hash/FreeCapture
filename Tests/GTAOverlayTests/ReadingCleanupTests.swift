@@ -1024,6 +1024,43 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(app.lastAutoReadFingerprint, "")
     }
 
+    /// Display-core Phase 2 slice 4 (docs/display-core-inventory.md §8):
+    /// clearReadingDisplay is already the single canonical reset for the
+    /// read/menu/phone/book lane's stamps (addendum 75; all 8 call sites
+    /// in main.swift already route through it, re-verified this pass with
+    /// no hand-duplicated resets found at any site). This slice only adds
+    /// the coordinator's generation bookkeeping on top — this pins that
+    /// every reading-content slot it is responsible for (gameplayChips,
+    /// phonePlates, messageCard, book) advances on a single call. menuCover
+    /// is deliberately excluded (see the function's own comment) and
+    /// checked here to stay untouched, since this function never resets
+    /// menuShownBounds.
+    func testDisplayCoreSlice4ClearReadingDisplayAdvancesCoordinatorSlots() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        let menuCoverBefore = app.displayCoordinator.state(for: .readingContent(.menuCover)).generation
+
+        app.clearReadingDisplay(reason: "test")
+
+        XCTAssertNotEqual(
+            app.displayCoordinator.state(for: .readingContent(.gameplayChips)).generation,
+            DisplayGeneration())
+        XCTAssertNotEqual(
+            app.displayCoordinator.state(for: .readingContent(.phonePlates)).generation,
+            DisplayGeneration())
+        XCTAssertNotEqual(
+            app.displayCoordinator.state(for: .readingContent(.messageCard)).generation,
+            DisplayGeneration())
+        XCTAssertNotEqual(
+            app.displayCoordinator.state(for: .readingContent(.book)).generation,
+            DisplayGeneration())
+        XCTAssertEqual(
+            app.displayCoordinator.state(for: .readingContent(.menuCover)).generation,
+            menuCoverBefore)
+    }
+
     /// Display-core Phase 2 slice 3 (docs/display-core-inventory.md §3.3,
     /// §8): a pre-slice-3 audit found the instruction lane's 4 independent
     /// hand-written clear sites (handleInstructionCandidate's empty-

@@ -71,15 +71,24 @@
 同一表示に対して独立に「消してよい」と判断できる経路が複数存在する。個々は addendum で正しく直されているが、
 権限の数自体は Phase 1 時点でも減っていない。
 
-### 3.1 読む/メニュー/電話/本レーンの正規クリア関数
+### 3.1 読む/メニュー/電話/本レーンの正規クリア関数（スライス4でcoordinator連携を追加、2026-12-28）
 
-1. **`clearReadingDisplay(reason:)`**（main.swift:4551）— addendum 75 以降の「正規の」単一リセット関数。
+1. **`clearReadingDisplay(reason:)`**（main.swift:4580）— addendum 75 以降の「正規の」単一リセット関数。
    リセットする: `readingShownFingerprint`, `autoReadShownFingerprint`, `messageCardShownKey`, `messageCardShownResults`,
    `phoneShownKeys`, `phoneShownBounds`, `lastAutoReadFingerprint`。ウィンドウ: `readingPanel`（`readingPanelAutoShown` なら）／
    `readingOverlay`+`bookReader`（`readingOverlayShown` なら）。
    **リセットしない**: `menuShownBounds`, `platedKeys`, `retryCounts`, `lastPhoneContact`, `autoReadShownTexts`,
    `readingMismatchCount`/`autoReadMismatchCount`（呼び出し側が個別にリセット）、指示レーン全体（別権限）。
    呼び出し元: `hideAllOverlays`、`maybeAutoRead` の空ストリーク分岐、`revalidateReadingChips`（screen_changed / 本・電話の種別変化)、`healthTick`（screen_changed_during_stall, ttl）。
+   スライス4着手前にこの8呼び出し元すべてを再点検（スライス3が指示レーンで行ったのと同型の確認）——
+   全箇所が手書きの重複リセットなしでこの関数を直接呼ぶだけで、addendum 75の「単一正規関数」という主張は
+   そのまま現行コードでも成立していた（指示レーンのような食い違いは見つからず）。
+   **スライス4で追加**: 関数の最後で `displayCoordinator.clear(.readingContent(kind), reason:)` を
+   `gameplayChips`/`phonePlates`/`messageCard`/`book` の4スロットに対して無条件に呼ぶ（スタンプのどれが実際に
+   アクティブだったかに関わらず、指示レーンの`clearInstructionLane`と同じ「無条件・冪等」方式）。`menuCover`は
+   意図的に対象外——この関数は`menuShownBounds`を一度も触らないため、そのスロットをクリアするのは実際に
+   無い効果を主張することになる。`DisplayCoordinator.isStillValid`はまだno-op（スライス7まで）なので、この
+   追加は内部の世代カウンタ以外のどこからも読まれておらず、挙動への影響はゼロ（純粋な配管の前倒し）。
 
 2. **`clearPlates(reason:mad:)`**（main.swift:5977）— ピクセル追跡（`PlateTracker`, dead code。`startPlateTracking` は
    main.swift のどこからも呼ばれていない）専用の**第2のリセット関数**。`clearReadingDisplay` とほぼ同じスタンプ集合（`menuShownBounds`
@@ -326,10 +335,11 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 推測でのコード変更は行わなかった。
 - 実装（コード変更）そのものは本ドキュメントの範囲外。Phase 2 はあくまで設計として記録し、適用は別途の合意を要する。
 
-## 8. Phase 2 実装スライス分解（2026-12-27 23:05、2026-12-28 スライス3まで適用済み）
+## 8. Phase 2 実装スライス分解（2026-12-27 23:05、2026-12-28 スライス4まで適用済み）
 
 §6 の設計を、1コミットずつ安全に入れられる8スライスに分解する。スライス1・2（型定義／coordinatorの器、2026-12-28
-時点でHEAD d5c81db）、スライス3（指示レーンのクリア統合、本追補）まで適用済み。スライス4以降は未着手。
+時点でHEAD d5c81db）、スライス3（指示レーンのクリア統合）、スライス4（読む/メニュー/電話/本レーンの
+`clearReadingDisplay`へのcoordinator連携追加、本追補）まで適用済み。スライス5（`clearPlates`統合）以降は未着手。
 
 ### 8.0 分解方針
 
@@ -351,7 +361,7 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 | 1 | `DisplaySlot`/`DisplayGeneration`/`DisplaySlotState` を新規追加（§6.2〜6.4の型定義そのまま）。既存コードのどこからも参照しない | 新規型のみ、既存関数は無変更 | +40〜60 | `swift build`のみ（参照元が無いので動作に影響しようがない）。`swift test`全件が現状のまま通ることの確認（回帰ゼロの確認） |
 | 2 | `DisplayCoordinator`の器を追加。`clear(_:reason:)`/`isStillValid(_:against:)`のシグネチャだけ用意し、中身は未実装(`fatalError`等ではなくno-op)。AppDelegateにプロパティとして持たせるが、どのメソッドからも呼ばない | 新規型のみ | +50〜80 | 同上。配線が無いので挙動に触れない |
 | 3 | **適用済み（2026-12-28）**。指示レーン（§3.3の4箇所）のクリアを`AppDelegate.clearInstructionLane(reason:)`経由（内部で`displayCoordinator.clear(.instructionChip, reason:)`も呼ぶ）に置き換え。当初案の「`DisplayCoordinator`が指示4〜7変数そのものを持つ」形ではなく、変数はAppDelegate側に残したまま単一リセット関数に集約する形になった（coordinatorはAppDelegateの参照を持たないため、変数そのものの移動は後続スライスの範囲） | `handleInstructionCandidate`空候補分岐、`healthTick`指示TTL、`hideAllOverlays`、`stopInput` の4箇所＋新規`AppDelegate.clearInstructionLane`＋`DisplayCoordinator.clear`実装 | 実績: 4箇所の手書き部分を関数呼び出しに置換、`clearInstructionLane`本体+約20行、`DisplayCoordinator.clear`実装+約10行 | 新規回帰テスト`testDisplayCoreSlice3ClearInstructionLaneResetsAllStamps`/`...IsIdempotentWhenNothingActive`（ReadingCleanupTests.swift）＋`DisplayCoordinatorTests.swift`（世代カウンタ・スロット独立性）。`swift build`／`swift test`全件（127実行/19 skip/0 failure）確認済み。実画面は未確認（「直した」とは言わない） |
-| 4 | 読む/メニュー/電話/本レーンの正規クリアを統合（`clearReadingDisplay`のみ、`clearPlates`は次に分離） | `clearReadingDisplay`(main.swift:4551) | +30〜50（coordinator側のスロット状態を書くロジックを集約する分、呼び出し側はほぼ変わらず） | 8スタンプ全リセットを検証する新規テスト（addendum75のテストと同趣旨）＋`swift test`全件 |
+| 4 | **適用済み（2026-12-28）**。読む/メニュー/電話/本レーンの正規クリアを統合（`clearReadingDisplay`のみ、`clearPlates`は次に分離） | `clearReadingDisplay`(main.swift:4580) | 実績: 関数末尾に`displayCoordinator.clear`呼び出し4行＋コメント。呼び出し側8箇所は無変更（再点検の結果、全箇所が既に関数を直接呼ぶのみで手書き重複なし、スライス3のような食い違いは無かった） | 新規回帰テスト`testDisplayCoreSlice4ClearReadingDisplayAdvancesCoordinatorSlots`（ReadingCleanupTests.swift、gameplayChips/phonePlates/messageCard/bookの4スロットが世代前進し`menuCover`は不変なことを確認）。`swift build`／`swift test`全件（128実行/19 skip/0 failure）確認済み。実画面は未確認 |
 | 5 | `clearPlates`（`PlateTracker`の呼び出し自体はコード上に残るが、唯一の起動経路`startPlateTracking`がmain.swiftのどこからも呼ばれておらず到達不能＝実質dead code）も同じ経路に統合し、重複実装を解消 | `clearPlates`(main.swift:5977) | +10〜20（スライス4の器を再利用するだけ） | `clearPlates`自体は`trackPlatesTick`(main.swift:5596)から呼ばれる関数として存在するが、`startPlateTracking`の呼び出し元が無いため`trackPlatesTick`ごと到達不能。ビルドが通ること＋既存の無関係テストが崩れないことのみ確認すればよい（実動作への影響がそもそも無い） |
 | 6 | ドリフト補正の一本化（§6.7）: 電話・メニューのインライン実装を`refreshedInstructionBlocks`系の共有関数に載せ替え | `reconcilePhone`内インライン比較(main.swift:5734-5851付近)、`maybeAutoRead`内インライン比較(メニュー分岐) | 置き換えで正味-20〜-30（共有関数呼び出しに差し替え） | 既存の電話/メニュードリフトテストがあれば流用、無ければ座標を0.012/0.02の境界値で動かす新規テスト。**実画面A/B**が必要（閾値は同じでも実装経路が変わるため、挙動が変わっていないことを目で確認してからのみ「直った」と言える） |
 | 7 | 有効性判定（§6.6）の5判定を`DisplayCoordinator`に**戦略として登録するが、まだ置き換えない**——既存の5判定はそのまま動かし、coordinator側の戦略結果をログだけに出して並走比較する | `revalidateReadingChips`(4463)、`maybeAutoRead`継続判定、`reconcilePhone`/`reconcileMenu`のドリフト判定、`healthTick`TTL、`screenKindTracker` の各呼び出し箇所に1行ずつログ追加 | +30〜40（ログのみ、分岐の置き換えなし） | `swift test`全件＋診断ログで「既存判定とcoordinator判定が食い違うフレーム」が実際に0件(または§3.2が記録した実例と同じ条件でのみ食い違う)ことを数回分のセッションログで確認してから、次のスライスで初めて置き換えを検討する |

@@ -372,7 +372,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// the instruction lane's clears route through this so the coordinator's
     /// mirrored slot state (generation/visibility) stays current for later
     /// slices, even though the lane's own stamps below still live here.
-    private let displayCoordinator = DisplayCoordinator()
+    /// internal (not private), same as the 8 stamp properties addendum 75
+    /// loosened, so a test can assert the generation actually advances.
+    let displayCoordinator = DisplayCoordinator()
     private var speakerLabels: [String: String] = [:]
     /// The subtitle shown last, for the next line's context (note 1035 A4).
     private var lastSubtitleForContext: (source: String, translation: String, at: Date)?
@@ -4606,6 +4608,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // repeated reading_auto_check / reading_auto_stable_fallback).
         lastAutoReadFingerprint = ""
         logger.record("reading_auto_cleared", fields: ["reason": reason])
+        // Display-core Phase 2 slice 4 (docs/display-core-inventory.md §8):
+        // mirrors the stamp reset above into the coordinator's own
+        // generation bookkeeping, same spirit as slice 3's
+        // clearInstructionLane. menuCover is deliberately excluded: this
+        // function never touches menuShownBounds (§3.1), so clearing that
+        // slot here would claim an effect this function doesn't have.
+        displayCoordinator.clear(.readingContent(.gameplayChips), reason: reason)
+        displayCoordinator.clear(.readingContent(.phonePlates), reason: reason)
+        displayCoordinator.clear(.readingContent(.messageCard), reason: reason)
+        displayCoordinator.clear(.readingContent(.book), reason: reason)
     }
 
     /// Display-lifetime guarantee and scan-health escalation,
