@@ -703,7 +703,9 @@
   },
   {
     "from": "strapped",
-    "to": "armed with a gun"
+    "to": "armed with a gun",
+    "context": true,
+    "note": "文脈依存。session-D14651AA live 2026-12-27 (reading block, id未採番): \"Can you help me out? I gotta get strapped in up there.\"（拘束具に縛り付けられる、の意味）が無条件置換で「銃を持って」に化け、「銃を構えなきゃならないんだ」という無関係な訳になっていた。固定置換からcontext付きヒントに変更"
   },
   {
     "from": "booger hook",

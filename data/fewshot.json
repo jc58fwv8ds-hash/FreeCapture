@@ -817,5 +817,15 @@
     "user": "Worn lingerie, as seen on TV!",
     "assistant": "テレビでおなじみの、使用済みランジェリー！",
     "note": "reading-cache の Sapphire 広告看板（\"worn lingerie as seen on t v\"）が「テレビで見た中古ランジェリー」と語順通りに直訳され、通販広告の決まり文句\"as seen on TV\"（テレビでおなじみの〜）の型になっていなかった"
+  },
+  {
+    "user": "Tributes paid to",
+    "assistant": "追悼の言葉が贈られる",
+    "note": "session-D14651AA live 2026-12-27 (reading block): 新聞見出し\"Tributes paid to [name]\"（誰かに追悼が捧げられた、の意味）が「トリビュートに支払った」と主客が逆転した無関係な訳になっていた"
+  },
+  {
+    "user": "community safe",
+    "assistant": "地域の安全",
+    "note": "session-D14651AA live 2026-12-27 (reading block): 新聞見出し\"Thank you for keeping our community safe\"の断片\"community safe\"（地域を安全に保つ、のsafeは形容詞）が「コミュニティ金庫」（貯金箱の意味のsafe）と誤訳された"
   }
 ]
