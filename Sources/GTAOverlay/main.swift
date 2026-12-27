@@ -791,7 +791,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let check = { NSSpellChecker.shared.checkSpelling(of: lower, startingAt: 0).location != NSNotFound }
             return Thread.isMainThread ? check() : DispatchQueue.main.sync(execute: check)
         }
-        if tokens.count == 1, let word = words.first, word == word.lowercased(), misspelled(word) { return true }
+        // Addendum 71 (display/translation audit): this used to require
+        // `word == word.lowercased()`, so an all-caps scrap ("CYLI",
+        // live report, session 9323D9DC) skipped the misspelling check
+        // entirely and reached the translator, which hallucinated a
+        // fluent, unrelated Japanese sentence for it twice in the same
+        // session (the cache then faithfully replayed that bad result
+        // the second time, which is correct cache behavior, not the bug).
+        // misspelled() already lowercases before checking, so dropping
+        // the restriction catches caps/mixed-case scraps too without
+        // changing lowercase behavior.
+        if tokens.count == 1, let word = words.first, misspelled(word) { return true }
         // Lowercase words only: names are capitalised and often "misspelled".
         let lowercase = words.filter { $0 == $0.lowercased() }
         let bad = lowercase.filter(misspelled).count

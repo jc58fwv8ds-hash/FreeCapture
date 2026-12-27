@@ -322,6 +322,22 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.normalizeKnownNames("特に変化なし。"), "特に変化なし。")
     }
 
+    /// Addendum 71: a pure OCR-noise token ("CYLI", no coherent source,
+    /// live session 9323D9DC) reached the translator because isReadingScrap's
+    /// single-token misspelling check only ran on lowercase words — an
+    /// all-caps scrap skipped it entirely and the model hallucinated a
+    /// fluent, unrelated Japanese sentence for it twice in the same
+    /// session (the cache then faithfully replayed that bad result the
+    /// second time, which is correct cache behavior, not the bug). The
+    /// check now runs regardless of case.
+    func testIsReadingScrapCatchesAllCapsNoise() {
+        XCTAssertTrue(AppDelegate.isReadingScrap("CYLI"))
+        // Real words and known dictionary/slang terms must still pass,
+        // uppercase or not.
+        XCTAssertFalse(AppDelegate.isReadingScrap("BACKPACK"))
+        XCTAssertFalse(AppDelegate.isReadingScrap("backpack"))
+    }
+
     /// Notes 0215 / 0227 / 0232.
     func testNotes0215And0227() {
         XCTAssertEqual(AppDelegate.translateButtonRow(
