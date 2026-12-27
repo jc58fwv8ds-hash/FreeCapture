@@ -792,5 +792,25 @@
     "user": "Lucia: and try to get a few grand stacked away.",
     "assistant": "ルシア：あと、何千ドルか貯めておこうと思って。",
     "note": "session-CF4799BC live 2026-12-27 04:35:20 (id 587): \"get money stacked away\"（貯金する）が「金をいくらか巻き上げてきて」（人から金を奪う、の意味）と誤訳。留守電で恋人に近況報告している場面で、恐喝の意味ではない"
+  },
+  {
+    "user": "PAY RENT",
+    "assistant": "家賃を払う",
+    "note": "session-0F56D9B2 live 2026-12-27 (reading block, id未採番): \"rent\"が賃貸（不動産の貸し出し）の意味に誤訳され、家賃の支払いというボタンの意味が失われていた"
+  },
+  {
+    "user": "DRIVE THRU",
+    "assistant": "ドライブスルー",
+    "note": "session-0F56D9B2 live 2026-12-27 (reading block): \"THRU\"が「クリア」と誤訳され、ドライブスルーの意味にならなかった"
+  },
+  {
+    "user": "SNAP UP OUR ADVENTURE DEALS!",
+    "assistant": "冒険セールをお見逃しなく！",
+    "note": "session-0F56D9B2 live 2026-12-27 (id 1): \"snap up\"（安いうちに買う）が「急展開」という無関係な訳に誤訳された看板広告"
+  },
+  {
+    "user": "Linda: Danny doesn't have my nose for trash.",
+    "assistant": "リンダ：ダニーには私ほど、ガラクタを見る目がないわ。",
+    "note": "session-0F56D9B2 live 2026-12-27 (id 14): \"have a nose for X\"（Xを見抜く勘がある）という慣用句が「ゴミの鼻じゃない」と直訳され意味が通らなくなっていた"
   }
 ]
