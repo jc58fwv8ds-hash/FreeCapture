@@ -378,10 +378,57 @@ final class PlamoTranslator {
     /// answer as-is — requestTranslation already tries Gemma once and
     /// falls back to Plamo once inside that one call, which is exactly
     /// "try the fast path, fall back once", not per fragment.
+    /// A speaker label at the start of a line ("Local: ...", also after a
+    /// "- " marker). Same shape as the display side's label parsing; kept
+    /// here too so the translator can act on it before a request goes out.
+    private static func leadingSpeakerLabel(of line: String) -> (prefix: String, label: String, content: String)? {
+        var text = line
+        var prefix = ""
+        if text.hasPrefix("- ") { prefix = "- "; text = String(text.dropFirst(2)) }
+        guard let colon = text.range(of: ": ") else { return nil }
+        let label = String(text[text.startIndex..<colon.lowerBound])
+        if label.lowercased() == "in spanish" { return nil }
+        guard !label.isEmpty, label.count <= 24,
+              label.range(of: #"^[A-Za-z0-9][A-Za-z0-9 .'-]*$"#, options: .regularExpression) != nil
+        else { return nil }
+        return (prefix, label, String(text[colon.upperBound...]))
+    }
+
     func translate(_ text: String, maxTokens: Int = 256, whole: Bool = false) async throws -> String {
         let normalized = normalizeSlang(OCRFixes.apply(text))
         if normalized != text { onNormalized?(text, normalized) }
         let text = normalized
+        // An unnamed speaker label ("Local:", the game's generic NPC tag)
+        // sent in with the dialogue is sometimes answered by the model as
+        // if the label itself were the line to translate, and the actual
+        // dialogue after it is dropped (six live incidents, all sharing
+        // only a `Local:` first line and nothing else -- id63/154/167/
+        // 265/359/361, every one producing a single nonsense line like
+        // 「地元の安全」 with no trace of the spoken line). A *named*
+        // character's label goes through unchanged (fixKnownSpeakers and
+        // speakerGenderExamples below key off seeing it in the request).
+        // An unnamed label is stripped before the request and put back
+        // verbatim after, so the model only ever has to translate the
+        // dialogue itself -- never a label it might mistake for content.
+        let rawLines = text.components(separatedBy: "\n")
+        var strippedLabels: [Int: (prefix: String, label: String)] = [:]
+        var strippedLines = rawLines
+        for index in rawLines.indices {
+            guard let found = Self.leadingSpeakerLabel(of: rawLines[index]),
+                  Self.knownSpeakers[found.label] == nil else { continue }
+            strippedLabels[index] = (found.prefix, found.label)
+            strippedLines[index] = found.content
+        }
+        if !strippedLabels.isEmpty {
+            let translated = try await translate(strippedLines.joined(separator: "\n"),
+                                                   maxTokens: maxTokens, whole: whole)
+            var outLines = translated.components(separatedBy: "\n")
+            guard outLines.count == rawLines.count else { return translated }
+            for (index, found) in strippedLabels {
+                outLines[index] = found.prefix + found.label + "：" + outLines[index]
+            }
+            return outLines.joined(separator: "\n")
+        }
         let inputLines = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
