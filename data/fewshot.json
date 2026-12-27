@@ -752,5 +752,40 @@
     "user": "Resident: C mon.",
     "assistant": "住人：なあ、頼むよ。",
     "note": "session-7F4669B3 live 2026-12-26 12:17:20 (id 3): OCRで\"C'mon\"が\"C mon\"と欠けた状態で来た際、無関係な「住人：おはよ。」という訳が返った（新規推論、translation_startedのみでキャッシュ再利用ではない）。文脈は直前に懇願されている場面（\"Will you at least think about it?\"）"
+  },
+  {
+    "user": "Vicki: If you gotta ask, then no. It's not.",
+    "assistant": "ヴィッキー：聞かなきゃわからないなら、それは違うってことよ。",
+    "note": "session-CF4799BC live 2026-12-27 03:44:42 (id 13): 自分の名前を聞かれて肯定も否定もせずはぐらかす言い回しが「聞くなら聞くわ。聞く必要なんてない。」と無関係な訳になった。意味の逆転ではなく文意の取りこぼし"
+  },
+  {
+    "user": "Lucia: Hey. I'll make this quick.",
+    "assistant": "ルシア：ねえ。手短に済ませるから。",
+    "note": "session-CF4799BC live 2026-12-27 03:45:01 (id 19): \"make this quick\"（手早く済ませる）が文字通り「手早く作るから」と直訳された"
+  },
+  {
+    "user": "Lucia: He needs more than that over-counter bullshit you fucking gave me!",
+    "assistant": "ルシア：あんたがくれたあんな市販のクソより、もっとマシなもんが必要なのよ！",
+    "note": "session-CF4799BC live 2026-12-27 03:46:18 (id 42): 「あんな法外なクソみたいな話より、もっとひどい目に遭うべきよ。このクソ野郎。くれた！」という文意不明の崩壊訳になった"
+  },
+  {
+    "user": "Lucia: I'm sure you do.",
+    "assistant": "ルシア：きっとそうでしょうね。",
+    "note": "session-CF4799BC live 2026-12-27 03:48:01 (id 71): 皮肉の相槌が「きっと怖がってるわ」という無関係な内容に化けた（新規推論、短い文脈なし台詞でのハルシネーション）"
+  },
+  {
+    "user": "Worker: Whoa, whoa, whoa what you doin'?\nLucia: Nothin' fancy. It's just the ones I got on are getting pretty\ngrungy.",
+    "assistant": "作業員：おいおいおい、何やってんだ？\nルシア：別に。ただ、着てる服がかなり\n汚くなってきただけ。",
+    "note": "session-CF4799BC live 2026-12-27 03:48:33 (id 79): \"the ones I got on\"（今着てる服）が「乗ってる連中」（乗っている人々）と誤読され、意味不明な訳になった"
+  },
+  {
+    "user": "Vicki: Yeah, that's the salon I go to when I need to clean myself\nup before work.",
+    "assistant": "ヴィッキー：ああ、仕事前に身なりを整えに行くサロンよ。",
+    "note": "session-CF4799BC live 2026-12-27 03:50:44 (id 92): 原文にない「仕事前に起床。」という一文が末尾に幻覚で付け足された"
+  },
+  {
+    "user": "Vicki: So yeah, wouldn't ring any doorbells if I was you.",
+    "assistant": "ヴィッキー：まあ、私ならどのドアベルも鳴らさないわね。",
+    "note": "session-CF4799BC live 2026-12-27 04:00:39 (id 229): 否定（wouldn't）が反転し「どのドアベルも鳴らすわよ」と正反対の意味になった"
   }
 ]
