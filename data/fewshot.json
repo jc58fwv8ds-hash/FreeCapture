@@ -872,5 +872,20 @@
     "user": "Lucia: Didn't they recall that model for faulty brakes?",
     "assistant": "ルシア：ブレーキ不良でリコールされたモデルじゃなかった？",
     "note": "session-5D64C603 live 2026-12-27 (id 327): 製品リコールの意味の\"recall\"が「思い出す」と誤訳された"
+  },
+  {
+    "user": "Kingfishers: You got no business out here.",
+    "assistant": "キングフィッシャーズ：お前らがここにいる理由はない。",
+    "note": "session-5D64C603 live 2026-12-27 (id 373): 「ここにいる理由はない」の意味のイディオム\"got no business out here\"が「外に出るな」と誤訳された（方向を逆転）"
+  },
+  {
+    "user": "Kingfishers: Keep the shit safe!",
+    "assistant": "キングフィッシャーズ：その荷物を大事に扱え！",
+    "note": "session-5D64C603 live 2026-12-27 (id 394): 「荷物・物」の意味の\"the shit\"が「ガラクタ」（無価値な物）と誤訳された"
+  },
+  {
+    "user": "Kingfishers: Protect our shit! At all costs.",
+    "assistant": "キングフィッシャーズ：俺たちの物を守れ！何としてもな。",
+    "note": "session-5D64C603 live 2026-12-27 (id 406): 「俺たちの物」の意味の\"our shit\"が「ガラクタ」（無価値な物）と誤訳された。id184の\"our shit\"=ケツ誤訳とは別パターンの同根バグ"
   }
 ]
