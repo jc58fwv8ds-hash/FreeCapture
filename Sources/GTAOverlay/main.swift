@@ -5321,6 +5321,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// is cached by translateReadingBlock same as any other block.
     private func translateUILabel(_ word: String) async -> String? {
         guard GemmaEngine.isInstalled else { return nil }
+        // Speed pass (2026-12-27): this used to acquire gemmaBookGate
+        // before ever checking the cache, so a repeat label (a word that
+        // isn't in reading-terms.json but recurs across screens, since
+        // the outer block cache in translateReadingBlock keys on the
+        // whole row, not the word) held a gate slot just to hand back a
+        // value already known. Checked here, against the same
+        // readingCache a block-level translation already populates.
+        if let cached = Self.readingCache.value(for: word), !cached.isEmpty {
+            return cached
+        }
         await gemmaBookGate.acquire()
         defer { Task { await gemmaBookGate.release() } }
         let system = "ゲーム画面の短いUI表示（ボタン名・メニュー項目・操作指示・人名や店名の表示など）"
@@ -5329,6 +5339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let value = try? await translator.gemma.translate(word, system: system, maxTokens: 24),
               PlamoTranslator.containsJapanese(value), !PlamoTranslator.containsForeignScript(value)
         else { return nil }
+        Self.readingCache.store(value, for: word)
         return value
     }
 
