@@ -115,4 +115,25 @@ final class SubtitleChangeDetectorTests: XCTestCase {
         XCTAssertNil(detector.observe("", at: 5.0))
         XCTAssertEqual(detector.current, "")
     }
+
+    func testFlushEmitsPendingFastPathAndSuppressesReemitOnNextObserve() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5))
+        XCTAssertEqual(detector.flush(), "Jason: Donnie!")
+        // Having been finalized by flush, the same line observed again
+        // immediately after must not be re-emitted.
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1.1, confidence: 0.5))
+    }
+
+    func testFlushWithNoPendingFastPathReturnsNil() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.flush())
+    }
+
+    func testFlushCalledTwiceReturnsNilOnSecondCall() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5))
+        XCTAssertEqual(detector.flush(), "Jason: Donnie!")
+        XCTAssertNil(detector.flush())
+    }
 }

@@ -95,9 +95,28 @@ struct SubtitleChangeDetector {
             candidateSeenAt = pending.seenAt
             return nil
         }
+        return finalizePendingFastPath(pending)
+    }
+
+    /// Finalizes a held fast-path candidate as the current on-screen block
+    /// and returns its text for emission. Shared by resolvePendingFastPath
+    /// (confirmation via the next frame) and flush (confirmation via
+    /// end-of-input), so both go through the same current/currentKey update.
+    private mutating func finalizePendingFastPath(
+        _ pending: (text: String, confidence: Float, seenAt: TimeInterval)
+    ) -> String {
         current = pending.text
         currentKey = Self.comparisonKey(current)
         return pending.text
+    }
+
+    /// Finalizes a still-held fast-path candidate at end of input (EOF or
+    /// stop), so a one-off short speaker line captured on the final frame
+    /// is not silently discarded. Returns nil if nothing is pending.
+    mutating func flush() -> String? {
+        guard let pending = pendingFastPath else { return nil }
+        pendingFastPath = nil
+        return finalizePendingFastPath(pending)
     }
 
     private mutating func resetCandidate() {
