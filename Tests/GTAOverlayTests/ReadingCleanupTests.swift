@@ -1156,4 +1156,62 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(driftedCase.blocks.map(\.bounds), moved.map(\.bounds))
         XCTAssertEqual(driftedCase.blocks.map(\.translation), ["ドニー", "手伝って"])
     }
+
+    /// 2026-12-28: flush() (cf4b809) finalizes a fast-path candidate
+    /// SubtitleChangeDetector is still holding at EOF/stop, but was never
+    /// wired into main.swift — a held candidate on the very last frame
+    /// before stopInput() was silently discarded. flushDetectorAtStop()
+    /// (called from stopInput(), right before detector is replaced) now
+    /// calls flush() and logs the result; this pins that a pending
+    /// candidate reaches the log with its text intact.
+    func testFlushDetectorAtStopLogsPendingFastPathCandidate() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        XCTAssertNil(app.detector.observe("Jason: Donnie!", at: 1, confidence: 0.5))
+
+        app.flushDetectorAtStop()
+
+        XCTAssertEqual(try Self.loggedFlushRecords(app).count, 1)
+        XCTAssertEqual(try Self.loggedFlushRecords(app).first?["text"] as? String, "Jason: Donnie!")
+    }
+
+    /// Boundary: flush() itself returns nil on a second call once the
+    /// held candidate is already finalized (SubtitleChangeDetectorTests
+    /// pins this on the detector alone); this pins the same at the
+    /// integration point so a second stopInput() in a row (or any other
+    /// future caller) cannot double-log the same candidate.
+    func testFlushDetectorAtStopIsIdempotentOnSecondCall() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        XCTAssertNil(app.detector.observe("Jason: Donnie!", at: 1, confidence: 0.5))
+        app.flushDetectorAtStop()
+        app.flushDetectorAtStop()
+
+        XCTAssertEqual(try Self.loggedFlushRecords(app).count, 1)
+    }
+
+    /// Boundary: the common case — stopping with nothing held (the
+    /// subtitle already confirmed normally, or none ever shown) — must
+    /// not write a log record at all.
+    func testFlushDetectorAtStopWithNoPendingCandidateLogsNothing() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        app.flushDetectorAtStop()
+
+        XCTAssertEqual(try Self.loggedFlushRecords(app).count, 0)
+    }
+
+    private static func loggedFlushRecords(_ app: AppDelegate) throws -> [[String: Any]] {
+        app.logger.flush()
+        guard let data = try? Data(contentsOf: app.logger.url), !data.isEmpty else { return [] }
+        return try data.split(separator: 0x0A).map {
+            try JSONSerialization.jsonObject(with: Data($0)) as! [String: Any]
+        }.filter { $0["phase"] as? String == "fast_path_flushed_at_stop" }
+    }
 }

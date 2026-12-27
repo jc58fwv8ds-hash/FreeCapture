@@ -316,7 +316,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var preview: NSWindow!
     private var overlay: OverlayWindow!
     private var source: InputSource!
-    private var detector = SubtitleChangeDetector()
+    // internal, not private: exercised directly by
+    // testDisplayCoreFlushDetectorAtStop* (ReadingCleanupTests.swift).
+    var detector = SubtitleChangeDetector()
     private var translator: PlamoTranslator!
     /// Serializes access to the one translation server by
     /// priority (fourth review 4R.1).
@@ -1476,6 +1478,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         beginInput()
     }
 
+    /// A fast-path candidate still held by `detector` when input stops
+    /// (EOF or user stop) would otherwise be discarded with no trace at
+    /// all: `flush()` finalizes it, but only as text — it carries
+    /// neither the confidence nor the top/videoSize a `TranslationJob`
+    /// or corpus entry needs, and nothing here tracks a "last" value
+    /// for those to substitute safely. Recording it to the diagnostic
+    /// log is the one confirmed-subtitle step every other branch
+    /// (translation, collection, menu-suppress) already shares, so
+    /// this is the furthest it can go without fabricating data.
+    /// Not private so it can be driven directly in tests without a
+    /// full capture session.
+    func flushDetectorAtStop() {
+        guard let flushedCandidate = detector.flush() else { return }
+        logger.record("fast_path_flushed_at_stop", fields: ["text": flushedCandidate])
+    }
+
     private func stopInput() {
         inputGeneration += 1
         recordTimer?.invalidate()
@@ -1521,6 +1539,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             preview.close()
         }
         preview = nil
+        flushDetectorAtStop()
         detector = SubtitleChangeDetector()
         pending.removeAll()
         translating = false
@@ -2881,6 +2900,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         source?.setJapaneseOCR(collectionMode)
         // The detector's confirmation state is language-specific; start
         // clean so half-confirmed English candidates cannot leak through.
+        // flush() is deliberately not called here: this is a live mode
+        // switch, not the EOF/stop flush() is documented for, and a
+        // candidate flushed here would have to skip the translation/
+        // corpus pipeline outside the OCR closure anyway (no confidence/
+        // top/videoSize available at this call site).
         detector = SubtitleChangeDetector()
         logger.record("collection_mode", fields: ["on": collectionMode])
         collectionStatus?.stringValue = collectionMode
