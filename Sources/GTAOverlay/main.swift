@@ -3984,7 +3984,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                        fields: ["text": subtitleExcluded.joined(separator: "\n"),
                                                 "stage": "candidate"])
                 }
-                self.noteScreenScanForMenu(blocks, phone: PhoneCues.isPhone(blocks))
+                // Addendum 79 (display-lane audit): OR in phoneScreenRecent,
+                // the reading-auto scan's own confirmed image+text phone
+                // signal (held for 5s). The text-only PhoneCues.isPhone
+                // guess here missed phone screens without "messages"/
+                // "send"/"scroll"/"back" visible (a news article, an
+                // Instagram-style comments view), which kept
+                // screenKindTracker from settling on .phone and made
+                // revalidateReadingChips's phone branch treat the screen
+                // as changed, clearing the plate almost every cycle.
+                self.noteScreenScanForMenu(blocks, phone: PhoneCues.isPhone(blocks) || self.phoneScreenRecent)
                 self.instructionBusy = false
                 self.instructionBusySince = nil
                 self.revalidateReadingChips(screenFingerprint: screenFingerprint)
