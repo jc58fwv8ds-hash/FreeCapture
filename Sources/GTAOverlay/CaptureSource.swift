@@ -28,6 +28,41 @@ enum CaptureError: LocalizedError {
     }
 }
 
+/// One instant of process CPU accounting: total CPU seconds consumed
+/// (user + system, from `getrusage`) paired with the wall-clock time
+/// the sample was taken, so two samples can be diffed into a
+/// utilization fraction (speed34: back the 250ms -> 150ms OCR poll
+/// change with a measured CPU delta instead of the call-frequency
+/// proxy used so far).
+struct ProcessCPUSample {
+    let cpuSeconds: Double
+    let wallSeconds: Double
+
+    static func current(wallSeconds: Double = CFAbsoluteTimeGetCurrent()) -> ProcessCPUSample {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        let user = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
+        let system = Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
+        return ProcessCPUSample(cpuSeconds: user + system, wallSeconds: wallSeconds)
+    }
+}
+
+enum ProcessCPUSampler {
+    /// Fraction of one core consumed between two samples (1.0 == a
+    /// single core fully busy for the whole interval; can exceed 1.0
+    /// under multi-core work). Returns nil instead of a divide-by-zero
+    /// or a negative rate when the interval is degenerate: zero/negative
+    /// wall time, or a cpuSeconds rewind (e.g. samples taken out of
+    /// order, or compared across a sampler reset).
+    static func utilization(from start: ProcessCPUSample, to end: ProcessCPUSample) -> Double? {
+        let wallDelta = end.wallSeconds - start.wallSeconds
+        guard wallDelta > 0 else { return nil }
+        let cpuDelta = end.cpuSeconds - start.cpuSeconds
+        guard cpuDelta >= 0 else { return nil }
+        return cpuDelta / wallDelta
+    }
+}
+
 final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVCaptureAudioDataOutputSampleBufferDelegate {
     let deviceName: String
