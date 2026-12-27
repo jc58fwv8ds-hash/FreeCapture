@@ -16837,5 +16837,10 @@
     "to": "a veteran (experienced person) like me",
     "context": true,
     "note": "ここでの vet は獣医ではなくベテラン（経験者）の意味。session-CF4799BC live 2026-12-27 03:56:22 (id 184): ストリップクラブのダンサーが自分を指して言った\"that's the least you could do for a vet like me\"が「俺みたいな獣医にはそれくらいはしてもらわないとな」と誤訳"
+  },
+  {
+    "from": "hooker",
+    "to": "prostitute",
+    "note": "売春婦の意味の俗語。reading-cache の読むモード訳（Sapphire の広告看板\"america s next top hooker worn lingerie as seen on t v\"）で「アメリカズ・ネクスト・トップ・フックー」と音写され、俗語として訳されていなかった"
   }
 ]

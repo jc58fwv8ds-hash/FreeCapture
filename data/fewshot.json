@@ -812,5 +812,10 @@
     "user": "Linda: Danny doesn't have my nose for trash.",
     "assistant": "リンダ：ダニーには私ほど、ガラクタを見る目がないわ。",
     "note": "session-0F56D9B2 live 2026-12-27 (id 14): \"have a nose for X\"（Xを見抜く勘がある）という慣用句が「ゴミの鼻じゃない」と直訳され意味が通らなくなっていた"
+  },
+  {
+    "user": "Worn lingerie, as seen on TV!",
+    "assistant": "テレビでおなじみの、使用済みランジェリー！",
+    "note": "reading-cache の Sapphire 広告看板（\"worn lingerie as seen on t v\"）が「テレビで見た中古ランジェリー」と語順通りに直訳され、通販広告の決まり文句\"as seen on TV\"（テレビでおなじみの〜）の型になっていなかった"
   }
 ]
