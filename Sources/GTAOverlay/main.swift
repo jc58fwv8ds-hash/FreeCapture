@@ -4271,24 +4271,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
            let validated = lastReadingValidationAt,
            now.timeIntervalSince(validated) > 15,
            screenChangedSinceReadingValidation() {
+            // Addendum 61: this TTL path duplicated clearReadingDisplay's
+            // clearing logic inline instead of calling it, and still had
+            // the bug addendum 31 already fixed there — lastAutoReadFingerprint
+            // was only reset under readingPanelAutoShown, never under
+            // readingOverlayShown (the book/chip overlay path). A book or
+            // menu page displayed once via that path, then TTL-cleared off
+            // screen while the player sat on the same unchanged scene, left
+            // its stale fingerprint in place forever: maybeAutoRead's
+            // fingerprintMatches saw the (unchanged) screen as already
+            // handled and never re-read it, so reading_auto_check kept
+            // firing with nothing ever shown again (live, session
+            // B3616E16, 2026-12-26 (Sat) 16:23-16:31, one static menu).
             logger.record("reading_ttl_cleared", fields: [:])
-            readingShownFingerprint = ""
-            autoReadShownFingerprint = ""
-            messageCardShownKey = ""
-            phoneShownKeys = []
-            phoneShownBounds = [:]
+            clearReadingDisplay(reason: "ttl")
             readingMismatchCount = 0
-            if readingPanelAutoShown {
-                readingPanel?.orderOut(nil)
-                readingPanelAutoShown = false
-                lastAutoReadFingerprint = ""
-            }
-            if readingOverlayShown {
-                readingOverlay?.orderOut(nil)
-                bookReader?.orderOut(nil)
-                readingOverlayShown = false
-                autoReadOverlayShown = false
-            }
             lastReadingValidationAt = nil
         }
         if instructionOverlayShown,
