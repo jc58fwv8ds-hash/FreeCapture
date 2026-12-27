@@ -4682,7 +4682,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if readingOverlayShown || readingPanelAutoShown,
            let validated = lastReadingValidationAt,
            now.timeIntervalSince(validated) > 15,
-           screenChangedSinceReadingValidation() {
+           screenChangedSinceReadingValidation(),
+           !autoReadBusy {
+            // Display-lane audit (2026-12-27), live evidence session
+            // 5D64C603: a book page that grew from 233 to 410 chars
+            // (a longer page turned to) was already being retranslated
+            // (book_view_started at :37, autoReadBusy true) when this
+            // TTL fired on the OLD page's stale validation stamp at
+            // :47 and tore the overlay down — ten seconds before the
+            // in-flight gemma call (10374ms) finished and would have
+            // replaced it anyway. The gap between the tear-down and the
+            // replacement left the raw English page fully uncovered.
+            // The in-flight translation's own completion already owns
+            // clearing/redisplaying this screen (bookReader?.orderOut
+            // + presentReading/append), so the TTL has nothing to add
+            // here but an early, needless blank window — skip it while
+            // autoReadBusy is true and let the completion land.
             // Addendum 61: this TTL path duplicated clearReadingDisplay's
             // clearing logic inline instead of calling it, and still had
             // the bug addendum 31 already fixed there — lastAutoReadFingerprint
