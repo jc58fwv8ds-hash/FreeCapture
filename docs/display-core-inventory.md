@@ -73,7 +73,7 @@
 
 ### 3.1 読む/メニュー/電話/本レーンの正規クリア関数
 
-1. **`clearReadingDisplay(reason:)`**（main.swift:4545）— addendum 75 以降の「正規の」単一リセット関数。
+1. **`clearReadingDisplay(reason:)`**（main.swift:4551）— addendum 75 以降の「正規の」単一リセット関数。
    リセットする: `readingShownFingerprint`, `autoReadShownFingerprint`, `messageCardShownKey`, `messageCardShownResults`,
    `phoneShownKeys`, `phoneShownBounds`, `lastAutoReadFingerprint`。ウィンドウ: `readingPanel`（`readingPanelAutoShown` なら）／
    `readingOverlay`+`bookReader`（`readingOverlayShown` なら）。
@@ -81,7 +81,7 @@
    `readingMismatchCount`/`autoReadMismatchCount`（呼び出し側が個別にリセット）、指示レーン全体（別権限）。
    呼び出し元: `hideAllOverlays`、`maybeAutoRead` の空ストリーク分岐、`revalidateReadingChips`（screen_changed / 本・電話の種別変化)、`healthTick`（screen_changed_during_stall, ttl）。
 
-2. **`clearPlates(reason:mad:)`**（main.swift:5969）— ピクセル追跡（`PlateTracker`, dead code。`startPlateTracking` は
+2. **`clearPlates(reason:mad:)`**（main.swift:5977）— ピクセル追跡（`PlateTracker`, dead code。`startPlateTracking` は
    main.swift のどこからも呼ばれていない）専用の**第2のリセット関数**。`clearReadingDisplay` とほぼ同じスタンプ集合（`menuShownBounds`
    も含めて）を手で重複定義しており、将来ピクセル追跡が再有効化された場合に両者が独立にずれるリスクをそのまま抱えている。
 
@@ -299,3 +299,139 @@ DisplayCoordinatorを入れても同じ誤訳が同じように表示される�
 `performance_optimization_pass`メモの標準方針でモデル変更は意図的に凍結中）に属するため、本追補では根拠の記録と切り分けのみ行い、
 推測でのコード変更は行わなかった。
 - 実装（コード変更）そのものは本ドキュメントの範囲外。Phase 2 はあくまで設計として記録し、適用は別途の合意を要する。
+
+## 8. Phase 2 実装スライス分解（2026-12-27 23:05、コード未適用）
+
+§6 の設計を、1コミットずつ安全に入れられる8スライスに分解する。全スライス未着手（コード変更ゼロ）。
+
+### 8.0 分解方針
+
+- 最初の2スライスは**純粋な追加のみ**（既存コードのどこからも参照しない新規型）にして、Phase 1 の棚卸し自体に
+  書き間違いが無かったかを型を書く過程で再確認する安全弁にする。
+- 実配線は**指示レーンから**始める（§6.5のクリア統合のみ、§6.6の有効性判定には触れない）。理由: §1.3で3状態＋
+  4〜7変数が既に1箇所に列挙済みで、§3.3で「4箇所の手書きリセットが同じ変数集合」であることも文書化済みなので、
+  移行前後の等価性を新規テスト1本で機械的に検証できる（addendum 75 がクリア統合で使ったのと同じ型のテスト）。
+  読む/メニュー/電話/本レーン（§1.2）はスタンプが7種類・書き込み経路が5つあり指示レーンより大きいので後回し。
+- ドリフト補正の一本化（§6.7）と有効性判定の戦略化（§6.6）は、**実際に表示挙動が変わり得る**（経路は変わるが
+  閾値や結論は変わらないはず、という前提の書き換え）ため、クリア統合（事実上ノーオペの配管替え）より後に置く。
+- 有効性判定（§6.6）の5独立判定の統合は最もリスクが高い（§3.2の「同一フレームで異なる結論」を正す本丸そのもの）
+  ので最後。最初は**置き換えず並走**させてログ比較するだけに留める案をスライス7に入れる。
+
+### スライス一覧
+
+| # | 内容 | 触る関数/型 | 行数見積 | 検証方法 |
+|---|---|---|---|---|
+| 1 | `DisplaySlot`/`DisplayGeneration`/`DisplaySlotState` を新規追加（§6.2〜6.4の型定義そのまま）。既存コードのどこからも参照しない | 新規型のみ、既存関数は無変更 | +40〜60 | `swift build`のみ（参照元が無いので動作に影響しようがない）。`swift test`全件が現状のまま通ることの確認（回帰ゼロの確認） |
+| 2 | `DisplayCoordinator`の器を追加。`clear(_:reason:)`/`isStillValid(_:against:)`のシグネチャだけ用意し、中身は未実装(`fatalError`等ではなくno-op)。AppDelegateにプロパティとして持たせるが、どのメソッドからも呼ばない | 新規型のみ | +50〜80 | 同上。配線が無いので挙動に触れない |
+| 3 | 指示レーン（§3.3の4箇所）のクリアを`coordinator.clear(.instructionChip, reason:)`に置き換え | `handleInstructionCandidate`空候補分岐(main.swift:4104-4125)、`healthTick`指示TTL(main.swift:4718-4730)、`hideAllOverlays`内の指示レーン手書き部分(3.1-3)、`stopInput`(main.swift:1472) | 呼び出し側は4箇所×数行削減（正味-20〜-30）、coordinator側+20〜30 | 新規回帰テスト（addendum75と同型: `DisplayCoordinator().clear(.instructionChip)`が指示4〜7変数全てを一致してリセットすることをassert）＋既存`swift test`全件0 failure。実画面は次回ユーザー目視待ち（「直した」と言わない） |
+| 4 | 読む/メニュー/電話/本レーンの正規クリアを統合（`clearReadingDisplay`のみ、`clearPlates`は次に分離） | `clearReadingDisplay`(main.swift:4551) | +30〜50（coordinator側のスロット状態を書くロジックを集約する分、呼び出し側はほぼ変わらず） | 8スタンプ全リセットを検証する新規テスト（addendum75のテストと同趣旨）＋`swift test`全件 |
+| 5 | `clearPlates`（`PlateTracker`の呼び出し自体はコード上に残るが、唯一の起動経路`startPlateTracking`がmain.swiftのどこからも呼ばれておらず到達不能＝実質dead code）も同じ経路に統合し、重複実装を解消 | `clearPlates`(main.swift:5977) | +10〜20（スライス4の器を再利用するだけ） | `clearPlates`自体は`trackPlatesTick`(main.swift:5596)から呼ばれる関数として存在するが、`startPlateTracking`の呼び出し元が無いため`trackPlatesTick`ごと到達不能。ビルドが通ること＋既存の無関係テストが崩れないことのみ確認すればよい（実動作への影響がそもそも無い） |
+| 6 | ドリフト補正の一本化（§6.7）: 電話・メニューのインライン実装を`refreshedInstructionBlocks`系の共有関数に載せ替え | `reconcilePhone`内インライン比較(main.swift:5734-5851付近)、`maybeAutoRead`内インライン比較(メニュー分岐) | 置き換えで正味-20〜-30（共有関数呼び出しに差し替え） | 既存の電話/メニュードリフトテストがあれば流用、無ければ座標を0.012/0.02の境界値で動かす新規テスト。**実画面A/B**が必要（閾値は同じでも実装経路が変わるため、挙動が変わっていないことを目で確認してからのみ「直った」と言える） |
+| 7 | 有効性判定（§6.6）の5判定を`DisplayCoordinator`に**戦略として登録するが、まだ置き換えない**——既存の5判定はそのまま動かし、coordinator側の戦略結果をログだけに出して並走比較する | `revalidateReadingChips`(4463)、`maybeAutoRead`継続判定、`reconcilePhone`/`reconcileMenu`のドリフト判定、`healthTick`TTL、`screenKindTracker` の各呼び出し箇所に1行ずつログ追加 | +30〜40（ログのみ、分岐の置き換えなし） | `swift test`全件＋診断ログで「既存判定とcoordinator判定が食い違うフレーム」が実際に0件(または§3.2が記録した実例と同じ条件でのみ食い違う)ことを数回分のセッションログで確認してから、次のスライスで初めて置き換えを検討する |
+| 8 | ウィンドウ占有の明示化（§6.8）: `currentOwner(of:)`を追加し、`presentReading`/`handleMessageCard`/`showPhone`/`addPlates`が`readingOverlay`/`instructionOverlay`を使う前に申告する形に変更 | `presentReading`(6042)、`handleMessageCard`(5851)、`showPhone`(5925)、`addPlates`(5625) | +20〜30 | 新規テスト（2つのスロットが同一ティックで同じウィンドウを申告したら片方が検出されることをassert）＋実画面（§7で見つかった「地元の安全」とは別件なので、ここでは二重表示の“所有権”面だけを見る） |
+
+### 次回すぐ着手できる最初のスライス（#1）の内容
+
+```swift
+enum DisplaySlot: Hashable {
+    case subtitle
+    case instructionChip
+    case readingContent(ReadingContentKind)
+}
+
+enum ReadingContentKind: Hashable {
+    case gameplayChips, phonePlates, menuCover, messageCard, book
+}
+
+struct DisplayGeneration: Equatable {
+    private var value: UInt64 = 0
+    mutating func advance() { value &+= 1 }
+}
+
+struct DisplaySlotState {
+    var generation: DisplayGeneration = DisplayGeneration()
+    var fingerprint: String = ""
+    var shownAt: Date?
+    var validatedSignature: [UInt8] = []
+    var bounds: [String: CGRect] = [:]
+    var isVisible: Bool = false
+}
+```
+
+配置先は未定（新規ファイル`Sources/GTAOverlay/DisplayCoordinator.swift`を推奨——main.swiftは既に巨大で、§1〜4で
+洗い出した全状態がこのファイル1本に集中していること自体が今回の棚卸しの動機の一つだったため、Phase 2の新規コードを
+同じファイルに追加するのは本末転倒）。既存コードへの参照は一切追加しない。`swift build`が通ることと、既存の
+`swift test`がそのまま（108+件、18 skipped）通ることだけを見れば、このスライス単体の安全性は確認できる。
+
+## 9. 残件3件（二重表示・左右重複・PUT BACK未訳）の経路監査と仮説（2026-12-27 23:05、コード未変更）
+
+20:42実画面報告の3件について、既存コードを file:line で辿って仮説を1〜2件に絞った。**いずれも推測でのコード変更は
+行っていない**。確定/棄却に必要な観察点を各項目末尾に明記する。
+
+### 9.1 二重表示
+
+**H1（本命）**: `ReadingLabelsView.mirroredChipRects`（ReadingOverlay.swift:196, 360）は**クラス単位の`static var`**で、
+`readingOverlay.labelsView`と`instructionOverlay.labelsView`という**別インスタンス2つが同じストレージを共有**している。
+addendum 58の意図（ReadingOverlay.swift:59-64のコメント、main.swift:6145-6155）は「指示チップがゲームプレイ中の読む
+チップの場所を避ける／その逆」だが、`chipRectsForObstacles()`（ReadingOverlay.swift:65、呼び出しはmain.swift:4010の
+1箇所のみ）は「直近にどちらかの`ReadingLabelsView`インスタンスが描画した場所」を返すだけで、**どちらのウィンドウが
+描画したかを区別できない**。instructionOverlayが直前に自分のチップを描いた直後にこの値を読むと、readingOverlayの
+チップ位置ではなく instructionOverlay 自身の直前の位置が返り、本来avoidすべき相手の位置情報が欠落したまま次の
+チップ配置が決まる——レースの向きによって片方向の相互回避が静かに効かなくなる。
+
+**H2（副次、ゲームプレイチップ以外のケース）**: `showPlates(_:)`（ReadingOverlay.swift:70-80、電話/メニュープレート用）
+は`mirroredChipRects`を一切書かない——`chipRectsForObstacles()`が参照する値はそもそも`show(blocks:)`（ゲームプレイ
+チップ用）だけが書く。つまり電話/メニューのプレートが出ている間、instructionObstacles（main.swift:4010）はプレートの
+存在を**構造的に知らない**。プレート表示中に指示チップが出る状況があれば、回避は最初から行われない。
+
+**確定/棄却に必要な観察**: 次回実画面で重複が再現した瞬間、(a) readingOverlayがゲームプレイチップ表示中かプレート
+表示中かを見る——チップ表示中ならH1（レースによる相互回避の失敗）、プレート表示中ならH2（回避機構が最初から無い）。
+現状の診断ログ（fab77a8でwindow/generationは追加済みだが座標は一切記録されない、§0のインベントリ通り）だけでは
+画面上の重なりそのものは確認できないため、この切り分けはログではなく**実画面のスクリーンショット**が必須。
+
+### 9.2 左右重複
+
+**H1（本命）**: `dedupedBlocks`（main.swift:958、コメント自体が「短い文が左右に"二枚"として割れる」というこの症状
+そのものを過去に記録済み——Vision OCRが同じ行を重なった2つのバウンディングボックスとして返すことがある）は、
+呼び出し箇所が**main.swift全体で1箇所のみ**（main.swift:3538、自動読み取り(`maybeAutoRead`)経路）。これを使わず
+直接`ScreenOCR.mergeSentenceBlocks`/`recognizeBlocks`の結果を使う経路が最低2つ残っている:
+手動読み取り`translateScreen`（main.swift:3117起点、約3188-3212でOCR結果を直接`presentReading`に渡す）と、
+指示チップスキャン`scanForInstruction`（main.swift:3828起点、4065で`dedupedBlocks`を経由せず
+`handleInstructionCandidate`へ）。同一視覚テキストがVisionに2つの重なったボックスとして返るのは手動/指示レーンでも
+起こり得るはずで、`dedupedBlocks`が1箇所にしか配線されていないこと自体が、この症状が自動読み取り以外の経路で
+まだ起こり得ることの直接証拠になる。
+
+**H2（副次）**: `dedupedBlocks`のキーは行ごとに`cleanReadingLine`で正規化した文字列（bounds非依存、main.swift:960-966）
+なので、Visionが返す2つの重複ボックスのテキストそのものが微妙に異なれば（OCRノイズでどちらかに余分な文字/欠落が
+ある場合）自動読み取り経路でもこの関数は重複と認識できずすり抜ける——addendum 60が`ReadingLabelsView.isSameSource`
+（ReadingOverlay.swift:153-158）に実装したのと同じ「OCRゆらぎ」が、`dedupedBlocks`側には同等のファジーマッチが無い。
+
+**確定/棄却に必要な観察**: 再現時、まず重複がどの経路（自動/手動/指示チップ）で出たかを特定する——自動読み取り
+経路以外ならH1が直接の原因（配線漏れ）。自動読み取り経路で出たならH1は棄却されH2を見る：重複した2つの表示の
+生OCRテキストが完全一致かどうかを、そのときの診断ログ（`reading_block_translated`等、source欄）で確認する。
+完全一致ならH2も棄却（別の原因）、微妙に異なればH2が確定。
+
+### 9.3 PUT BACK未訳
+
+**前提（今回確認済み、読み取りのみ）**: `data/reading-terms.json:1040`に`"put back": "戻す"`は既に存在し、
+Application Support側のコピー（`~/Library/Application Support/GTAOverlay/reading-terms.json`、mtime 22:12:25）にも
+同じ行があり、リポジトリ側（mtime 21:40:41）より新しい＝同期済み。現在実行中のプロセス（PID 89240/89209、起動
+20:19PM）はこの2回の同期より前から動いている。
+
+**H1（本命）**: 20:42の報告は、この同期以前・addendum 68以降が未反映の17:44ビルドのプロセス寿命内で出たもので、
+現在実行中のプロセス・現在のデータでは再現しない可能性が高い（前回パスの session-5D64C603 全文grepで"put back"の
+生OCRテキスト自体が0件だったことと整合）。
+
+**H2（本命、H1と排他ではない）**: `main.swift:3071-3080`の`readingTerms`と`main.swift:3090-3098`の`nameVariants`は
+いずれも**`static let`でプロセス初回アクセス時に1回だけ**Application Supportからファイルを読む実装で、ファイル
+監視・再読み込みが無い。つまり「データファイルはリビルド無しで更新できる」という設計コメント（main.swift:3069）は
+真だが、「**今動いているプロセスに**無反映で」という限定が付く——起動済みプロセスの初回読み取りより後に
+同期されたエントリは、そのプロセスが生きている間は一切反映されない。"put back"自体は2026-12-26からの既存エントリ
+なので今回の同期タイミングとは無関係の可能性が高いが、**今後のデータ修正一般**に対してこの経路が刺さることは
+構造的に確定している。
+
+**確定/棄却に必要な観察**: 次回実画面で"PUT BACK"相当のUIラベルを意図的に映し、翻訳されるか見る。(a) 訳されれば
+H1が確定（古いプロセス由来で、現行は問題なし）。(b) 訳されなければ、アプリを再起動してから同じ画面を再度見る——
+再起動後に直れば H2 が確定（データは正しいがプロセスが古いキャッシュを抱えている）。(c) 再起動後も訳されなければ
+H1・H2 双方棄却、辞書以外（OCRノイズによる完全一致はずれ等、既存の別メモの論点）を疑う必要がある——いずれの
+枝でも、今回は**コードもデータも変更していない**ので対症療法の特殊分岐は増えていない。
