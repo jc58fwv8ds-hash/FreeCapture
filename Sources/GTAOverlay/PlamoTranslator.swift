@@ -409,6 +409,28 @@ final class PlamoTranslator {
     /// verified broken would be speculative.
     static let genericUnnamedLabels: Set<String> = ["Local", "Locals"]
 
+    /// "Local"/"Locals" with the colon dropped by OCR ("Local What you
+    /// need? Bet I could help you out."). A frequency pass over the live
+    /// diagnostic logs (2026-12-28, ~1418 detected subtitle lines) found
+    /// 8 colonless occurrences, every one a duplicate of a colon'd
+    /// "Local:"/"Locals:" line seen elsewhere in the same session (OCR
+    /// flakiness on a retry of the same subtitle, not a different
+    /// sentence), and zero lines where "Local"/"Locals" opened ordinary
+    /// sentence content. One of the 8 ("Local Well, it's a good thing...")
+    /// was mistranslated as "地元の井戸" ("local well") with the label left
+    /// unstripped, confirming real impact. Matching stays literal on these
+    /// two exact words -- not a general colonless-label heuristic -- so it
+    /// cannot catch a role/name label that happens to lose its colon.
+    static func colonlessUnnamedLabel(of line: String) -> (label: String, content: String)? {
+        for label in genericUnnamedLabels {
+            guard line.hasPrefix(label + " "), line.count > label.count + 1 else { continue }
+            let rest = String(line.dropFirst(label.count + 1))
+            guard let first = rest.first, first.isUppercase else { continue }
+            return (label, rest)
+        }
+        return nil
+    }
+
     /// Pulls every generic-placeholder-labelled line's label off the
     /// front, keyed by line index, so the lines below can translate the
     /// dialogue alone. Pure and side-effect-free: exposed for unit
@@ -420,10 +442,16 @@ final class PlamoTranslator {
         var strippedLabels: [Int: (prefix: String, label: String)] = [:]
         var strippedLines = rawLines
         for index in rawLines.indices {
-            guard let found = Self.leadingSpeakerLabel(of: rawLines[index]),
-                  Self.genericUnnamedLabels.contains(found.label) else { continue }
-            strippedLabels[index] = (found.prefix, found.label)
-            strippedLines[index] = found.content
+            if let found = Self.leadingSpeakerLabel(of: rawLines[index]),
+               Self.genericUnnamedLabels.contains(found.label) {
+                strippedLabels[index] = (found.prefix, found.label)
+                strippedLines[index] = found.content
+                continue
+            }
+            if let found = Self.colonlessUnnamedLabel(of: rawLines[index]) {
+                strippedLabels[index] = ("", found.label)
+                strippedLines[index] = found.content
+            }
         }
         return (strippedLines.joined(separator: "\n"), strippedLabels)
     }

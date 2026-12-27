@@ -69,6 +69,55 @@ final class UnnamedSpeakerLabelUnitTests: XCTestCase {
         XCTAssertEqual(labels[1]?.label, "Local")
     }
 
+    // MARK: - colonlessUnnamedLabel / colonless OCR drop on Local/Locals
+
+    func testColonlessLocalIsStripped() {
+        let found = PlamoTranslator.colonlessUnnamedLabel(of: "Local What you need? Bet I could help you out.")
+        XCTAssertEqual(found?.label, "Local")
+        XCTAssertEqual(found?.content, "What you need? Bet I could help you out.")
+    }
+
+    func testColonlessLocalsIsStripped() {
+        let found = PlamoTranslator.colonlessUnnamedLabel(of: "Locals Nah, I can't keep doin' this shit.")
+        XCTAssertEqual(found?.label, "Locals")
+        XCTAssertEqual(found?.content, "Nah, I can't keep doin' this shit.")
+    }
+
+    func testColonlessLocalRequiresCapitalizedNextWord() {
+        // "Local" followed by a lowercase word is ordinary sentence
+        // content ("Local gangs..."), not a dropped speaker-label colon --
+        // never observed in the live logs, but the match stays this
+        // narrow so it can't misfire on it.
+        XCTAssertNil(PlamoTranslator.colonlessUnnamedLabel(of: "Local gangs run this block."))
+    }
+
+    func testColonlessLocalRequiresTrailingSpace() {
+        // "Locally" is a real word, not "Locals"/"Local" plus content.
+        XCTAssertNil(PlamoTranslator.colonlessUnnamedLabel(of: "Locally sourced produce."))
+    }
+
+    func testColonFormTakesPriorityOverColonlessPath() {
+        let (stripped, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(from: "Local: Hey!")
+        XCTAssertEqual(stripped, "Hey!")
+        XCTAssertEqual(labels[0]?.label, "Local")
+    }
+
+    func testStripUnnamedSpeakerLabelsHandlesColonlessLocal() {
+        let (stripped, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(
+            from: "Local You shouldve said forty dollars!")
+        XCTAssertEqual(stripped, "You shouldve said forty dollars!")
+        XCTAssertEqual(labels[0]?.label, "Local")
+        XCTAssertEqual(labels[0]?.prefix, "")
+    }
+
+    func testRestoreAddsColonBackOnColonlessLocal() {
+        let (_, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(
+            from: "Local What you need?")
+        let restored = PlamoTranslator.restoreUnnamedSpeakerLabels(
+            translated: "何が要るんだ？", rawLineCount: 1, labels: labels)
+        XCTAssertEqual(restored, "Local：何が要るんだ？")
+    }
+
     // MARK: - hybrid: unknown role/name labels are left alone (not stripped)
 
     func testUnknownRoleLabelIsNotStripped() {
