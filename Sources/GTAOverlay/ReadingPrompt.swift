@@ -55,6 +55,17 @@ struct ReadingPrompt: Sendable {
             engine: Engine(rawValue: defaults.string(forKey: engineKey) ?? "") ?? .bookGemma)
     }
 
+    /// The exact combination that already invalidates ReadingTranslationCache
+    /// via clear() (the three settings handlers in main.swift) — used to
+    /// guard the disk-persisted copy of that cache the same way: a file
+    /// saved under a different atmosphere/tone/engine is discarded instead
+    /// of loaded, so a setting change behaves identically whether or not
+    /// the process restarted in between.
+    static func cacheSignature(_ defaults: UserDefaults = .standard) -> String {
+        let prompt = current(defaults)
+        return "\(prompt.atmosphere)\u{1}\(prompt.tone.rawValue)\u{1}\(prompt.engine.rawValue)"
+    }
+
     /// The engine one translation actually uses (plamo or gemma).
     func resolved(book: Bool) -> ReadingPrompt {
         var copy = self

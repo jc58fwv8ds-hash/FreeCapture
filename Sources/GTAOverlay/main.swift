@@ -1087,6 +1087,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         print("Diagnostic log: \(logger.url.path)")
         fflush(stdout)
         collectionMode = UserDefaults.standard.bool(forKey: "collectionMode")
+        // Addendum 62: repopulate the reading-mode cache from the last
+        // process's disk copy, so a menu/label/book page this Mac already
+        // translated does not pay Plamo or Gemma again just because a
+        // self-restart or Vision-wedge relaunch happened in between.
+        Self.readingCache.load(signature: ReadingPrompt.cacheSignature())
 
         buildMenu()
         buildControlWindow()
@@ -4214,6 +4219,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // on the wrong display until it is next shown.
         alignOverlay()
         noteScreenOCRGateAge()
+        // Addendum 62: cheap no-op (lock + bool/date read) unless the
+        // cache gained new entries and at least 20 s passed since the
+        // last write — a backstop for a crash or kill between health
+        // ticks; the self-relaunch handover below saves unconditionally.
+        Self.readingCache.saveIfDue(signature: ReadingPrompt.cacheSignature())
         // Independent video health check (fourth review 3R.2):
         // a capture session that wedges silently — no runtime
         // error, no disconnect, frames simply stop — is
@@ -4421,8 +4431,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // exit(0), not NSApp.terminate: see the
                     // crash note above. The logger is flushed
                     // first so the handover stays on record.
+                    // Addendum 62: the reading cache is saved
+                    // unconditionally here too — this exit runs no
+                    // AppKit teardown, so the periodic save in
+                    // healthTick (up to 20 s stale) is the only other
+                    // chance, and a handover is exactly the moment
+                    // this cache's whole value (surviving the restart)
+                    // is at stake.
                     self.logger.record("app_self_relaunch_exit", fields: [:])
                     self.logger.flush()
+                    Self.readingCache.save(signature: ReadingPrompt.cacheSignature())
                     exit(0)
                 } else {
                     DispatchQueue.main.async {
@@ -6864,6 +6882,11 @@ final class ReadingTranslationCache {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private let limit = 4000
+    /// Set by store(), cleared by save(): so saveIfDue's 2 s health-tick
+    /// call is a lock plus two reads on every tick that translated
+    /// nothing new, not a disk write.
+    private var dirty = false
+    private var lastSavedAt = Date.distantPast
 
     /// Forgets everything (the reading prompt or engine changed, note 0746).
     func clear() {
@@ -6872,6 +6895,76 @@ final class ReadingTranslationCache {
         order = []
     }
     static let failureLifetime: TimeInterval = 600
+
+    // MARK: - Disk persistence (addendum 62, memory/speed pass)
+    //
+    // In-process this cache already turns a re-read menu/label/book page
+    // into a dictionary lookup (note 0119). But every self-restart
+    // (addendum 54's handover exit(0), roughly every 30-47 min per
+    // HANDOVER.md's session lengths) and every Vision-wedge relaunch threw
+    // it away, so the same shop inventory or settings menu paid Plamo/Gemma
+    // again on the other side of a restart that has nothing to do with its
+    // content. Persisted under Application Support (not the repo — this is
+    // runtime state, not a dictionary), keyed by the exact atmosphere/tone/
+    // engine signature that already invalidates the in-memory copy via
+    // clear(), so a setting change behaves the same whether or not the
+    // process restarted in between.
+    private struct PersistedEntry: Codable { let key: String; let translation: String; let storedAt: TimeInterval }
+    private struct PersistedCache: Codable { let signature: String; let entries: [PersistedEntry] }
+    /// var, not let: a test redirects this to a scratch file so it never
+    /// touches the real one.
+    static var persistenceURL = URL(fileURLWithPath: NSHomeDirectory())
+        .appendingPathComponent("Library/Application Support/GTAOverlay/reading-cache.json")
+
+    /// Called once at launch. A missing/corrupt file or a signature
+    /// mismatch (the atmosphere, tone or engine changed since this file was
+    /// written) leaves the cache empty — exactly what every process start
+    /// before this addendum always did, never worse.
+    func load(signature: String) {
+        guard let data = FileManager.default.contents(atPath: Self.persistenceURL.path),
+              let persisted = try? JSONDecoder().decode(PersistedCache.self, from: data),
+              persisted.signature == signature else { return }
+        lock.lock(); defer { lock.unlock() }
+        for item in persisted.entries.suffix(limit) {
+            entries[item.key] = Entry(translation: item.translation,
+                                      tokens: Set(item.key.split(separator: " ").map(String.init)),
+                                      storedAt: Date(timeIntervalSince1970: item.storedAt))
+            order.append(item.key)
+        }
+    }
+
+    /// Writes the cache to disk; a no-op when nothing changed since the
+    /// last write. Called from the self-relaunch handover (right before its
+    /// exit(0), which runs no AppKit teardown and so no later save would
+    /// ever fire) and, as a backstop for a crash or a kill, from the 2 s
+    /// health tick via saveIfDue.
+    func save(signature: String) {
+        lock.lock()
+        guard dirty else { lock.unlock(); return }
+        let snapshot = order.compactMap { key -> PersistedEntry? in
+            guard let entry = entries[key] else { return nil }
+            return PersistedEntry(key: key, translation: entry.translation,
+                                  storedAt: entry.storedAt.timeIntervalSince1970)
+        }
+        dirty = false
+        lastSavedAt = Date()
+        lock.unlock()
+        guard let data = try? JSONEncoder().encode(PersistedCache(signature: signature, entries: snapshot))
+        else { return }
+        try? data.write(to: Self.persistenceURL, options: .atomic)
+    }
+
+    /// The common case on every 2 s health tick is a lock plus a bool and a
+    /// date comparison; the actual encode-and-write only happens when
+    /// something is new AND at least `minInterval` has passed, so a long
+    /// reading session is not paying a disk write every tick.
+    func saveIfDue(signature: String, minInterval: TimeInterval = 20) {
+        lock.lock()
+        let due = dirty && Date().timeIntervalSince(lastSavedAt) >= minInterval
+        lock.unlock()
+        guard due else { return }
+        save(signature: signature)
+    }
 
     /// Case, spacing and punctuation do not split entries: OCR read one
     /// magazine line slightly differently on each pass and every variant
@@ -6911,6 +7004,7 @@ final class ReadingTranslationCache {
         lock.lock(); defer { lock.unlock() }
         if entries[key] == nil { order.append(key) }
         entries[key] = entry
+        dirty = true
         if order.count > limit {
             for old in order.prefix(limit / 2) { entries[old] = nil }
             order.removeFirst(limit / 2)

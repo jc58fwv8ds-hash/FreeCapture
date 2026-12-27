@@ -253,6 +253,31 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertNil(cache.value(for: "Completely different sentence here today"))
     }
 
+    /// Addendum 62: the disk copy survives a restart under the same
+    /// signature and is ignored under a different one — the same rule
+    /// clear() already applies in-process when the atmosphere/tone/engine
+    /// setting changes.
+    func testReadingCachePersistenceRoundTrip() {
+        let original = ReadingTranslationCache.persistenceURL
+        let scratch = original.deletingLastPathComponent()
+            .appendingPathComponent("reading-cache-test-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let writer = ReadingTranslationCache()
+        writer.store("LJ KLOSE K17 ピストル", for: "LJ KLOSE K17 PISTOL")
+        ReadingTranslationCache.persistenceURL = scratch
+        writer.save(signature: "atmosphere-a\u{1}original\u{1}plamo")
+
+        let sameSignature = ReadingTranslationCache()
+        sameSignature.load(signature: "atmosphere-a\u{1}original\u{1}plamo")
+        XCTAssertEqual(sameSignature.value(for: "LJ KLOSE K17 PISTOL"), "LJ KLOSE K17 ピストル")
+
+        let differentSignature = ReadingTranslationCache()
+        differentSignature.load(signature: "atmosphere-b\u{1}original\u{1}plamo")
+        XCTAssertNil(differentSignature.value(for: "LJ KLOSE K17 PISTOL"))
+        ReadingTranslationCache.persistenceURL = original
+    }
+
     /// Note 0213: panel drops failures, untranslated lines and scraps.
     func testPanelBlocks() {
         let shown = ReadingPanel.panelBlocks([
