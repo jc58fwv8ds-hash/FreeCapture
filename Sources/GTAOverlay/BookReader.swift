@@ -113,7 +113,14 @@ final class BookReaderWindow: NSPanel {
     /// Adds one translated block (in reading order).
     func append(translation: String, source: String) {
         let trimmed = translation.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed == source.trimmingCharacters(in: .whitespacesAndNewlines) {
+        // A second block with the same wording (upstream dedup should
+        // already have caught the common cause, a duplicated OCR hit,
+        // in AppDelegate.dedupedBlocks) is dropped here too rather than
+        // shown a second time — the floor-size column that fits one
+        // short paragraph has room for exactly one, so a duplicate
+        // overflowed into the right column next to the first.
+        if trimmed.isEmpty || trimmed == source.trimmingCharacters(in: .whitespacesAndNewlines)
+            || entries.contains(where: { $0.translation == trimmed }) {
             expected = max(0, expected - 1)
         } else {
             entries.append((translation: trimmed, source: source))

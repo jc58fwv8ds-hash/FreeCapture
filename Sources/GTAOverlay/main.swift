@@ -864,6 +864,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             && proseChars >= 100
     }
 
+    /// Two OCR hits on the same line (overlapping bounding boxes, a
+    /// common Vision artifact on a short caption or title) reached
+    /// translation as two separate blocks and were both shown — in book
+    /// mode as two near-identical paragraphs, the second overflowing
+    /// into the right column next to the first (live report: a short
+    /// sentence split into "two patterns" left/right; the same gap also
+    /// let a duplicate show twice in the panel/plate paths). Compares
+    /// cleaned text per line, independent of bounds, and keeps the
+    /// first hit.
+    static func dedupedBlocks(_ blocks: [ScreenOCR.Block]) -> [ScreenOCR.Block] {
+        var seen = Set<String>()
+        return blocks.filter { block in
+            let key = block.text.components(separatedBy: .newlines)
+                .map { cleanReadingLine($0).trimmingCharacters(in: .whitespaces).lowercased() }
+                .joined(separator: "\n")
+            guard !key.isEmpty else { return true }
+            return seen.insert(key).inserted
+        }
+    }
+
     /// Consecutive book blocks merged into ~700-char chunks,
     /// paragraph breaks kept, bounds unioned.
     static func mergedBookChunks(_ blocks: [ScreenOCR.Block]) -> [ScreenOCR.Block] {
@@ -1841,10 +1861,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.processNextTranslation()
                         return
                     }
-                    let translation = Self.normalizeSpanishCue(
+                    let translation = Self.normalizeKnownNames(Self.normalizeSpanishCue(
                         self.unifySpeakerLabels(source: job.text,
                                                 translation: rawTranslation,
-                                                jobID: job.id))
+                                                jobID: job.id)))
                     // The translation exists from here on, whether
                     // or not it ends up on screen (review: keep
                     // translated and displayed as separate metrics).
@@ -2964,6 +2984,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return terms
     }()
 
+    /// Known wrong renderings of a proper noun already fixed in
+    /// reading-terms.json, keyed by the garbled form that reached
+    /// display ("ゲルホ恩" for ゲルホーン, live report): the model (or a
+    /// retranslation of the same line later in a session) does not
+    /// always use the dictionary's exact katakana even when the source
+    /// term is known, so the garbled form is caught and rewritten here
+    /// after translation rather than before it. Same Application
+    /// Support override pattern as reading-terms.json / slang.json.
+    private static let nameVariants: [String: String] = {
+        var variants = ["ゲルホ恩": "ゲルホーン"]
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/GTAOverlay/name-variants.json")
+        if let data = try? Data(contentsOf: url),
+           let extra = try? JSONDecoder().decode([String: String].self, from: data) {
+            for (key, value) in extra { variants[key] = value }
+        }
+        return variants
+    }()
+
+    /// Rewrites any known garbled proper-noun spelling to its dictionary
+    /// form, wherever it appears in already-translated Japanese text —
+    /// subtitles and reading mode alike, since both can retranslate the
+    /// same source term independently and get different spellings.
+    static func normalizeKnownNames(_ translation: String) -> String {
+        var result = translation
+        for (variant, canonical) in nameVariants where result.contains(variant) {
+            result = result.replacingOccurrences(of: variant, with: canonical)
+        }
+        return result
+    }
+
     /// Reading mode, manual trigger: OCR the whole current frame,
     /// translate every text block, and list source + translation in the
     /// side panel. Shop screens and menus stay out of the subtitle
@@ -3387,8 +3438,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     let bookPage = Self.isBookScreen(blocks)
                     // Not book pages: screen controls and OCR scraps are not
                     // read at all (note 2352 P1-7, P1-8).
-                    let rawReadBlocks = bookPage ? Self.bookContentBlocks(blocks)
-                        : Self.readableBlocks(blocks, phone: screen.phone)
+                    let rawReadBlocks = Self.dedupedBlocks(bookPage ? Self.bookContentBlocks(blocks)
+                        : Self.readableBlocks(blocks, phone: screen.phone))
                     // Addendum 16: OCR noise that mixes letters and
                     // digits inside a word ("DIT1&NOT", "NO71-") was
                     // translated into fluent invented Japanese
@@ -5236,7 +5287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // message ended "...dakara.\nme" in Japanese + "me", live
         // 2026-12-02 (Wed)) loses the scrap here, once, so the
         // cached value is clean too.
-        result = Self.stripSpeakerEcho(Self.cleanReadingTranslation(result), source: text)
+        result = Self.normalizeKnownNames(Self.stripSpeakerEcho(Self.cleanReadingTranslation(result), source: text))
         logger.record("reading_engine_timing", fields: [
             "engine": prompt.engine.rawValue, "ms": Int(Date().timeIntervalSince(started) * 1000),
             "chars": text.count, "book": book])

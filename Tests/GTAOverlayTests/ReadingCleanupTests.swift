@@ -296,6 +296,32 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.stripSubtitleNoise("Lucia: Move! [gunshots]").kept, ["Lucia: Move!"])
     }
 
+    /// Emergency fix 1: two OCR hits on the same short line (overlapping
+    /// bounding boxes) reached book/reading display as two near-identical
+    /// blocks, the second overflowing into the right column next to the
+    /// first ("one sentence shown as two patterns, left and right").
+    /// dedupedBlocks collapses exact duplicates (by cleaned text) to the
+    /// first hit before translation ever runs.
+    func testDedupedBlocksDropsRepeatedLine() {
+        let blocks = [ScreenOCR.Block(text: "Gellhorn's missing tourists", bounds: CGRect(x: 0, y: 0, width: 0.2, height: 0.05)),
+                      ScreenOCR.Block(text: "gellhorn's missing tourists", bounds: CGRect(x: 0.001, y: 0, width: 0.2, height: 0.05)),
+                      ScreenOCR.Block(text: "A different line entirely", bounds: .zero)]
+        XCTAssertEqual(AppDelegate.dedupedBlocks(blocks).map(\.text),
+                       ["Gellhorn's missing tourists", "A different line entirely"])
+    }
+
+    /// Emergency fix 2: a proper noun already fixed in reading-terms.json
+    /// ("gellhorn" -> "ゲルホーン") still came back with a garbled spelling
+    /// ("ゲルホ恩") when the model retranslated the same term later in a
+    /// session. normalizeKnownNames rewrites the known-bad spelling to the
+    /// dictionary's canonical one wherever it appears in already-translated
+    /// text, leaving unrelated text untouched.
+    func testNormalizeKnownNamesFixesGellhornVariant() {
+        XCTAssertEqual(AppDelegate.normalizeKnownNames("ゲルホ恩で行方不明の観光客を探す。"),
+                       "ゲルホーンで行方不明の観光客を探す。")
+        XCTAssertEqual(AppDelegate.normalizeKnownNames("特に変化なし。"), "特に変化なし。")
+    }
+
     /// Notes 0215 / 0227 / 0232.
     func testNotes0215And0227() {
         XCTAssertEqual(AppDelegate.translateButtonRow(
