@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
@@ -150,19 +151,116 @@ private final class TranslationScheduler {
 /// wasted exactly the concurrency the addendum-40 dispatch loop below
 /// ("four blocks in flight") was already sized for.
 actor ConcurrencyGate {
-    private var available: Int
+    /// Addendum 65: slots is now the dynamic ceiling (resize(to:)), not a
+    /// fixed constant, so acquire/release count in-use slots against it
+    /// rather than decrementing a single counter. inUse can briefly sit
+    /// above a newly-lowered ceiling (existing holders finish normally);
+    /// nothing is preempted. Raising the ceiling wakes queued waiters
+    /// immediately.
+    private var maxSlots: Int
+    private var inUse = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    init(slots: Int) { available = slots }
+    init(slots: Int) { maxSlots = slots }
 
     func acquire() async {
-        if available > 0 { available -= 1; return }
+        if inUse < maxSlots { inUse += 1; return }
         await withCheckedContinuation { waiters.append($0) }
     }
 
     func release() {
-        if waiters.isEmpty { available += 1 }
-        else { waiters.removeFirst().resume() }
+        inUse -= 1
+        // Only admit a queued waiter once freeing this slot actually
+        // brings inUse back under the ceiling — after resize(to:) lowers
+        // it while slots are held, inUse can sit above maxSlots for a
+        // while, and releases must drain it down before anyone new gets
+        // in (a plain 1-for-1 handoff here would just keep inUse pinned
+        // at the old, too-high level forever).
+        if inUse < maxSlots, !waiters.isEmpty {
+            inUse += 1
+            waiters.removeFirst().resume()
+        }
+    }
+
+    /// Returns true if the ceiling actually changed, so the caller can
+    /// log only real transitions instead of every health-tick poll.
+    @discardableResult
+    func resize(to newMax: Int) -> Bool {
+        guard newMax != maxSlots else { return false }
+        let delta = newMax - maxSlots
+        maxSlots = newMax
+        if delta > 0 {
+            var remaining = delta
+            while remaining > 0, !waiters.isEmpty {
+                inUse += 1
+                waiters.removeFirst().resume()
+                remaining -= 1
+            }
+        }
+        return true
+    }
+}
+
+/// Addendum 65: live free-memory / swap-pressure read, used to throttle
+/// gemmaBookGate's slot count instead of the fixed 4 sized by addendum 54
+/// before the swap pressure documented in the performance-optimization
+/// notes was observed. host_statistics64's free+speculative page count
+/// matches what `vm_stat`'s "Pages free"/"Pages speculative" report;
+/// vm.swapusage's used/total fraction matches `sysctl vm.swapusage`.
+/// Both calls are cheap (no allocation, no disk I/O) so healthTick can
+/// poll every tick without cost.
+enum MemoryPressure {
+    struct Snapshot {
+        let freeMB: Double
+        let swapUsedFraction: Double
+    }
+
+    static func snapshot() -> Snapshot? {
+        var stats = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &stats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        var pageSize: vm_size_t = 0
+        host_page_size(mach_host_self(), &pageSize)
+        let freeMB = Double(UInt64(stats.free_count) + UInt64(stats.speculative_count))
+            * Double(pageSize) / 1_048_576.0
+
+        var usage = xsw_usage()
+        var size = MemoryLayout<xsw_usage>.size
+        guard sysctlbyname("vm.swapusage", &usage, &size, nil, 0) == 0, usage.xsu_total > 0 else {
+            return Snapshot(freeMB: freeMB, swapUsedFraction: 0)
+        }
+        let swapUsedFraction = Double(usage.xsu_used) / Double(usage.xsu_total)
+        return Snapshot(freeMB: freeMB, swapUsedFraction: swapUsedFraction)
+    }
+
+    /// Four tiers between 1 and gemmaBookGate's addendum-54 ceiling of 4.
+    /// Whichever signal (low free RAM or high swap fill) is worse wins,
+    /// since either one alone can indicate the Mac is about to thrash —
+    /// live 2026-12-27 readings on this machine ranged from ~240MB free
+    /// (severe) up to >1GB free with swap still near-full from a prior
+    /// spike, so both signals are checked rather than just one.
+    static func gemmaSlots(for snapshot: Snapshot, ceiling: Int) -> Int {
+        let byFree: Int
+        switch snapshot.freeMB {
+        case ..<256: byFree = 1
+        case ..<512: byFree = 2
+        case ..<1024: byFree = 3
+        default: byFree = ceiling
+        }
+        let bySwap: Int
+        switch snapshot.swapUsedFraction {
+        case 0.9...: bySwap = 1
+        case 0.75..<0.9: bySwap = 2
+        case 0.5..<0.75: bySwap = 3
+        default: bySwap = ceiling
+        }
+        return min(byFree, bySwap, ceiling)
     }
 }
 
@@ -176,8 +274,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// priority (fourth review 4R.1).
     private let translationScheduler = TranslationScheduler()
     /// Addendum 54: book/poster chunks' real concurrency slot, separate
-    /// from the Plamo-only gate above (see ConcurrencyGate).
-    private let gemmaBookGate = ConcurrencyGate(slots: 4)
+    /// from the Plamo-only gate above (see ConcurrencyGate). Addendum 65
+    /// throttles its live ceiling down from gemmaBookGateCeiling under
+    /// memory/swap pressure (see adjustGemmaConcurrency); the 4 here is
+    /// that ceiling, unchanged from addendum 54's own measurement.
+    private static let gemmaBookGateCeiling = 4
+    private let gemmaBookGate = ConcurrencyGate(slots: gemmaBookGateCeiling)
     private var logger: DiagnosticLogger!
     private var pending: [TranslationJob] = []
     private var translating = false
@@ -4252,6 +4354,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// never while a recording is unfinished, never in
     /// collection mode (where the scans are intentionally
     /// idle), and at most once per ten minutes.
+    /// Addendum 65: polls free memory / swap fill every health tick (2s)
+    /// and throttles gemmaBookGate's ceiling to match — deferred by
+    /// addendum 54/62 pending its own measurement, now that live swap
+    /// pressure is confirmed on this machine (see performance notes).
+    /// Logs only on an actual tier change, not every poll.
+    private func adjustGemmaConcurrency() {
+        guard let snapshot = MemoryPressure.snapshot() else { return }
+        let desired = MemoryPressure.gemmaSlots(for: snapshot, ceiling: Self.gemmaBookGateCeiling)
+        Task { [weak self, logger] in
+            guard let self else { return }
+            let changed = await self.gemmaBookGate.resize(to: desired)
+            if changed {
+                logger?.record("gemma_gate_resize", fields: [
+                    "slots": desired,
+                    "free_mb": Int(snapshot.freeMB.rounded()),
+                    "swap_used_pct": Int((snapshot.swapUsedFraction * 100).rounded()),
+                ])
+            }
+        }
+    }
+
     private func healthTick() {
         let now = Date()
         // Addendum 9: keep the overlay windows on the preview's
@@ -4266,6 +4389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // last write — a backstop for a crash or kill between health
         // ticks; the self-relaunch handover below saves unconditionally.
         Self.readingCache.saveIfDue(signature: ReadingPrompt.cacheSignature())
+        adjustGemmaConcurrency()
         // Independent video health check (fourth review 3R.2):
         // a capture session that wedges silently — no runtime
         // error, no disconnect, frames simply stop — is
@@ -5083,10 +5207,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // -> 「見てくれ ルシア：おはよう。 ON」, live 2026-12-26
         // (Sat)). Remove a known name + ： + short greeting anywhere.
         var cleaned = translation
+        let trimmedWhole = translation.trimmingCharacters(in: .whitespacesAndNewlines)
         for name in ["ジェイソン", "ルシア", "ブライアン", "ドニー", "カル", "ジョーイ"] {
-            cleaned = cleaned.replacingOccurrences(
-                of: "\(name)：[^。\n]{0,12}。",
-                with: "", options: .regularExpression)
+            let pattern = "\(name)：[^。\n]{0,12}。"
+            // When the match is the *entire* translation (not embedded
+            // mid-line), the name+colon is a hallucinated speaker label on
+            // otherwise speaker-less reading-mode text, but the greeting
+            // after it is the only content there is — deleting the whole
+            // match left nothing ("" instead of the greeting, live
+            // session-BCE2638E: "GRASS" -> "ルシア：おはよう。"). Leaving it
+            // alone here lets the per-line "：" splitter below strip just
+            // the name prefix and keep the rest, same as any other
+            // speaker-prefixed line.
+            if trimmedWhole.range(of: "^\(pattern)$", options: .regularExpression) != nil { continue }
+            cleaned = cleaned.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         }
         return cleaned.components(separatedBy: "\n").map { line in
             guard let colon = line.firstIndex(of: "：") else { return line }
@@ -6305,16 +6439,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // skipped the one-letter fallbacks below: "ADD MARKER C",
         // "PUT DOWN C", "HIDE TEXT A" never reached them.)
         if trimmedKey != key, let term = readingTerms[trimmedKey] { return term }
-        // A trailing one-letter scrap is a misread button glyph
-        // ("ADD MARKER C" came back empty once, note 2259).
+        // A trailing one- or two-character scrap is a misread button/stick
+        // glyph: a single letter ("ADD MARKER C" came back empty once,
+        // note 2259) or a letter-digit pair ("RECENTER C3" never matched
+        // "recenter" because the stripped stick glyph came back as "C3",
+        // not the "L3"/"13" spellings already in the dictionary — adding
+        // one more literal "recenter c3" entry would only fix that one
+        // misreading; any digit-bearing two-character edge token is this
+        // same glyph noise, not a real word).
+        let isEdgeScrap: (Substring) -> Bool = { token in
+            token.count == 1 || (token.count == 2 && token.contains(where: \.isNumber))
+        }
         let parts = trimmedKey.split(separator: " ")
-        if parts.count >= 2, let last = parts.last, last.count == 1,
+        if parts.count >= 2, let last = parts.last, isEdgeScrap(last),
            let term = readingTerms[parts.dropLast().joined(separator: " ")] {
             return term
         }
-        // A leading one-letter scrap too ("A CLOSE" -> 「閉まった」,
+        // A leading scrap too ("A CLOSE" -> 「閉まった」,
         // "E REMOVE", notes 2339 / 0009).
-        if parts.count >= 2, let first = parts.first, first.count == 1,
+        if parts.count >= 2, let first = parts.first, isEdgeScrap(first),
            let term = readingTerms[parts.dropFirst().joined(separator: " ")] {
             return term
         }

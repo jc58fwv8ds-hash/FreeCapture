@@ -732,5 +732,15 @@
     "user": "BROWSE",
     "assistant": "ブラウズ",
     "note": "reading-mode session-BCE2638E live 2026-12-26: 単独のUIラベルが「ロースター」と誤訳された（browse と roast/roaster の混同）"
+  },
+  {
+    "user": "Police: You asked for this!",
+    "assistant": "警官：これが欲しかったんだろ！",
+    "note": "session-BCE2638E live 2026-12-26 11:19:55 (id 326): 1秒前に2行ブロックの一部として正しく「これが欲しかったんだろ！」と訳された全く同じセリフが、単独行として再度来た際は「了解。」という無関係な定型文に化けた（キャッシュ再利用ではなく新規推論、ログのtranslation_startedで確認済み）。直前の訳をそのままcontextに持つ単発行での再出現に強制的な正解を与える"
+  },
+  {
+    "user": "Police: How the hell did we lose 'em?",
+    "assistant": "警官：一体どうやってあいつらを見失ったんだ？",
+    "note": "session-BCE2638E live 2026-12-26 11:30:29 (id 495): 無関係な「朝か。」という訳が返り、speaker_unifiedログは生出力の話者が「ジェイソン」だったことを示す（Policeではない）。短い文脈なし台詞での話者/内容ハルシネーションを抑えるための例。新規推論で起きた（translation_startedのみ、subtitle_translation_reusedなし）ためキャッシュ衝突ではない"
   }
 ]

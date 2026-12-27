@@ -333,6 +333,23 @@ final class ReadingCleanupTests: XCTestCase {
         }
     }
 
+    /// session-BCE2638E live 2026-12-26: "RECENTER C3" never matched the
+    /// "recenter" entry because lookupReadingTerm's edge-scrap fallback
+    /// only dropped a single stray character, not a two-character
+    /// letter+digit misread of a stick glyph. "ROTATE L" / "FLIP O" are
+    /// one-character cases that already worked once "rotate"/"flip" were
+    /// added as bare dictionary entries (commit 2c1eba1) — this test
+    /// guards the generalized two-character case instead of yet another
+    /// literal "recenter c3" dictionary entry.
+    func testEdgeScrapButtonGlyphFallback() {
+        XCTAssertEqual(AppDelegate.lookupTermForTest("RECENTER C3"), "中心に戻す")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("ROTATE L"), "回転")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("FLIP O"), "裏返す")
+        // A real two-letter word at the edge must not be swallowed just
+        // because the dictionary happens to know the remainder.
+        XCTAssertNil(AppDelegate.lookupTermForTest("ROTATE XY"))
+    }
+
     func testLineFailureMemory() {
         let t = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
         XCTAssertFalse(t.recentlyFailed("L DYNAMIX FITNESS"))
@@ -421,7 +438,16 @@ final class ReadingCleanupTests: XCTestCase {
         let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("data")
         let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
-        XCTAssertEqual(pairs.count, 328)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8, +1 at addendum 11, +3 at addendum 20, +5 live fixes 2026-12-03 (Thu), +1 at addendum 23 follow-up, +1 Mattia live fix 2026-12-03 (Thu), +19 review fixes 2026-12-08 (Tue), +2 at addendum 34
+        // This count drifted out of sync with the data file before this
+        // change (HEAD had 174 JSON objects = 348 messages, not the 328
+        // this line asserted — a gap of 10 objects' worth of untracked
+        // additions between some earlier addendum and addendum 63/64).
+        // Recount directly from the file instead of hand-maintaining a
+        // running tally that can silently fall behind again.
+        let objectCount = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: data.appendingPathComponent("fewshot.json"))) as! [[String: String]]
+        XCTAssertEqual(pairs.count, objectCount.count * 2)
+        XCTAssertEqual(pairs.count, 352)   // 176 pairs as of the session-BCE2638E hallucination fixes, 2026-12-27
         // Addendum 27 tripwire: the subtitle prompt is every pair,
         // templated -- 286 messages measured 4,677 tokens (~16/message).
         // The Plamo server context is 16,384 (PlamoTranslator.start);
@@ -434,7 +460,7 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(pairs.contains { $0["content"] == "ジェイソン：文句なしだろ。" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ブライアン：やあ……今日の主役は君だな。ルシアだろ？" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ルシア：もうやめて……銀行で待ち合わせして、いい？ハイウェイ沿いにフリーサがあるわ。" })
-        XCTAssertEqual(pairs.last?["content"], "ジェイソン：おはよう。")
+        XCTAssertEqual(pairs.last?["content"], "警官：一体どうやってあいつらを見失ったんだ？")
         // The synced copy the app reads is the same file.
         XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
 
