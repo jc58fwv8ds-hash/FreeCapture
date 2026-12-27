@@ -852,5 +852,25 @@
     "user": "Criminal: Coño de tu madre, don't even fucking think about it!",
     "assistant": "犯罪者：くそったれが、考えるんじゃねえぞ！",
     "note": "session-5D64C603 live 2026-12-27 (20:40 JST以降window, id 185): スペイン語の罵倒表現\"coño de tu madre\"が文字通り「お前の母親の鼻の穴」と直訳され、罵倒の意味が通らなくなっていた"
+  },
+  {
+    "user": "Cops: Final warning before we move in!",
+    "assistant": "警官：最終警告だ、突入するぞ！",
+    "note": "session-5D64C603 live 2026-12-27 (id 197): 突入作戦の意味の\"move in\"が「入居（前）」と誤訳された"
+  },
+  {
+    "user": "Lucia: You too, beat it!",
+    "assistant": "ルシア：あんたもな、失せろ！",
+    "note": "session-5D64C603 live 2026-12-27 (id 208): 「立ち去れ」の意味のイディオム\"beat it\"が「ぶち破れ」と誤訳された"
+  },
+  {
+    "user": "Staff Member: I need a sugar daddy like yesterday.",
+    "assistant": "店員：今すぐにでもパパが欲しいね。",
+    "note": "session-5D64C603 live 2026-12-27 (id 274): 「至急・今すぐ」の意味の口語\"like yesterday\"が文字通り「昨日みたいに」と誤訳された"
+  },
+  {
+    "user": "Lucia: Didn't they recall that model for faulty brakes?",
+    "assistant": "ルシア：ブレーキ不良でリコールされたモデルじゃなかった？",
+    "note": "session-5D64C603 live 2026-12-27 (id 327): 製品リコールの意味の\"recall\"が「思い出す」と誤訳された"
   }
 ]
