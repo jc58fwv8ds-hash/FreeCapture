@@ -3217,7 +3217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.readingShownFingerprint = Self.screenFingerprint(blocks)
                         self.readingMismatchCount = 0
                         self.logger.record("reading_overlay_displayed",
-                                           fields: ["blocks": results.count, "manual": true])
+                                           fields: ["blocks": results.count, "manual": true,
+                                                    "window": "manual",
+                                                    "generation": self.inputGeneration])
                     }
                 }
             }
@@ -3747,7 +3749,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             // actual display, like every other lane.
                             self.lastReadingValidationAt = Date()
                             self.logger.record("reading_overlay_displayed",
-                                               fields: ["blocks": results.count, "manual": false])
+                                               fields: ["blocks": results.count, "manual": false,
+                                                        "window": "auto",
+                                                        "generation": self.inputGeneration])
                             self.readingStatus?.stringValue =
                                 "メニュー画面を自動で訳しました（\(results.count)件）"
                             self.autoReadShownTexts = self.pendingAutoReadTexts
@@ -4262,7 +4266,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     "instruction_displayed",
                     fields: ["source": text,
                              "translation": results.map(\.translation)
-                                 .joined(separator: "\n")])
+                                 .joined(separator: "\n"),
+                             "window": "instruction",
+                             "generation": self.inputGeneration])
             }
         }
     }
@@ -5963,7 +5969,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         autoReadOverlayShown = true
         readingPanelAutoShown = readingPanel?.isVisible ?? false
         autoReadShownTexts = Set(messages.map { $0.text.lowercased() })
-        logger.record("reading_overlay_displayed", fields: ["blocks": results.count, "manual": false, "phone": true])
+        logger.record("reading_overlay_displayed", fields: ["blocks": results.count, "manual": false, "phone": true,
+                                                              "window": "phone",
+                                                              "generation": inputGeneration])
     }
 
     private func clearPlates(reason: String, mad: Double) {
