@@ -3155,8 +3155,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // the plates already shown stay where they are.
                     let candidates = Self.isBookScreen(blocks) ? [] : Self.readableBlocks(blocks, phone: screen.phone)
                     let missing = candidates.filter { block in
+                        // Addendum 60 gave the gameplay chip's position
+                        // memory a fuzzy match so ordinary OCR noise on
+                        // a short label did not look like a brand new
+                        // chip every scan; cover-plate identity here
+                        // had no such tolerance (exact key only), so a
+                        // menu label OCR'd slightly differently between
+                        // scans could be retranslated and replated as
+                        // "new" while the stale plate lingered. Reuses
+                        // the same word-overlap matcher the phone's
+                        // identity already relies on.
+                        guard Self.matchMemoryKey(block.text, in: self.platedKeys) == nil else { return false }
                         let key = ReadingTranslationCache.key(block.text)
-                        return !self.platedKeys.contains(key) && (self.retryCounts[key] ?? 0) < 2
+                        return (self.retryCounts[key] ?? 0) < 2
                     }
                     if !missing.isEmpty, missing.count <= 8, !ReadingOverlayWindow.platesForRecording().isEmpty {
                         self.addPlates(for: missing, phoneRect: screen.phoneRect, frame: frame)
@@ -3672,7 +3683,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.instructionBusy = false
                 self.instructionBusySince = nil
                 self.revalidateReadingChips(screenFingerprint: screenFingerprint)
-                self.instructionObstacles = blocks.map(\.bounds)
+                // Addendum 58 made the gameplay reading chips avoid the
+                // instruction overlay's bounds; this is the reverse,
+                // closing the one direction that addendum left open —
+                // a reading chip is placed beside/below/above its
+                // source text, a spot no raw OCR block covers, so the
+                // instruction overlay never knew to avoid it.
+                self.instructionObstacles = blocks.map(\.bounds) + ReadingOverlayWindow.chipRectsForObstacles()
                 if promptsSeen { self.promptSeenAt = Date() }
                 // Addendum 21: while a menu owns the screen, its text
                 // is the reading display's job (cover plates, the
@@ -5159,7 +5176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         ?? block.translation.trimmingCharacters(in: .whitespacesAndNewlines)
                     return CoverPlates.Input(source: block.source, text: text, bounds: block.bounds)
                 }
-                let laid = CoverPlates.layout(inputs, occupied: existing.map(\.rect))
+                let laid = CoverPlates.layout(inputs, occupied: existing.map(\.rect) + self.instructionBounds)
                 for plate in laid.plates { self.platedKeys.insert(ReadingTranslationCache.key(plate.source)) }
                 for skipped in laid.skipped { self.platedKeys.insert(ReadingTranslationCache.key(skipped.source)) }
                 guard !laid.plates.isEmpty else { return }
@@ -5514,7 +5531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             let laid = CoverPlates.layout(inputs.map {
                 CoverPlates.Input(source: $0.source, text: $0.text, bounds: $0.bounds)
-            })
+            }, occupied: instructionBounds)
             readingOverlay?.showPlates(laid.plates, videoSize: videoSize)
             // Addendum 10: no pixel tracking for the phone either.
             // The hand-held phone scene is a live 3D picture (water,
@@ -5584,7 +5601,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                               text: block.translation.trimmingCharacters(in: .whitespacesAndNewlines),
                               bounds: block.bounds)
         }
-        let laid = CoverPlates.layout(inputs)
+        let laid = CoverPlates.layout(inputs, occupied: instructionBounds)
         readingOverlay?.showPlates(laid.plates, videoSize: videoSize)
         // Addendum 9: menu plates are NOT pixel-tracked. The tracker
         // exists for the phone, which moves inside an otherwise

@@ -56,6 +56,16 @@ final class ReadingOverlayWindow: NSPanel {
         ReadingLabelsView.isNear(chip, block, video)
     }
 
+    /// Where the gameplay reading chips actually landed last draw
+    /// (normalized, video space), so another window's own placement can
+    /// avoid them too. Addendum 58 made these chips avoid the
+    /// instruction overlay's bounds; the instruction overlay never had
+    /// the reverse (it only knew raw OCR block bounds, not where a chip
+    /// was actually drawn beside/below/above one) — this closes that.
+    static func chipRectsForObstacles() -> [CGRect] {
+        ReadingLabelsView.currentChipRects()
+    }
+
     /// Translations over the phone screen; replaces any chips.
     func showPlates(_ plates: [PhonePlates.Plate], videoSize: CGSize) {
         guard !OverlaySuppression.suppressed else { return }
@@ -72,6 +82,7 @@ final class ReadingOverlayWindow: NSPanel {
     override func orderOut(_ sender: Any?) {
         super.orderOut(sender)
         Self.setPlates([])
+        ReadingLabelsView.clearChipRects()
     }
 
     func show(blocks: [(source: String, translation: String, bounds: CGRect)],
@@ -178,6 +189,19 @@ final class ReadingLabelsView: NSView {
         return max(dx, dy) <= max(8, video.width * 0.015)
     }
 
+    /// Where chips actually landed on the last draw (normalized, video
+    /// space): mirrored the same way `ReadingOverlayWindow.mirroredPlates`
+    /// is, so another window's layout can query it as an obstacle set.
+    private static let chipRectsLock = NSLock()
+    private static var mirroredChipRects: [CGRect] = []
+    static func currentChipRects() -> [CGRect] {
+        chipRectsLock.lock(); defer { chipRectsLock.unlock() }
+        return mirroredChipRects
+    }
+    static func clearChipRects() {
+        chipRectsLock.lock(); mirroredChipRects = []; chipRectsLock.unlock()
+    }
+
     /// Bounds of every OCR block on the screen, translated or not:
     /// chips must not cover any of this text.
     var obstacleBounds: [CGRect] = []
@@ -190,11 +214,12 @@ final class ReadingLabelsView: NSView {
         if !plates.isEmpty {
             PhonePlates.draw(plates.map { $0.shifted(plateOffset) },
                              in: AVMakeRect(aspectRatio: videoSize, insideRect: bounds))
+            Self.clearChipRects()
             return
         }
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty else { Self.clearChipRects(); return }
         let videoRect = AVMakeRect(aspectRatio: videoSize, insideRect: bounds)
-        guard videoRect.width > 0, videoRect.height > 0 else { return }
+        guard videoRect.width > 0, videoRect.height > 0 else { Self.clearChipRects(); return }
         // +0.5 pt over the original scale (user request 2026-11-28:
         // the chips read slightly small at TV distance).
         let font = NSFont.systemFont(ofSize: max(12, min(16.5, bounds.width / 78 + 0.5)) * DisplaySettings.readingScale,
@@ -331,5 +356,8 @@ final class ReadingLabelsView: NSView {
         // Keep what was drawn now; forget spots unused for a minute.
         remembered = remembered.filter { now.timeIntervalSince($0.value.seenAt) < 60 }
         for (key, value) in drawnKeys { remembered[key] = value }
+        Self.chipRectsLock.lock()
+        Self.mirroredChipRects = drawnKeys.values.map(\.rect)
+        Self.chipRectsLock.unlock()
     }
 }
