@@ -4017,8 +4017,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.logger.record("instruction_skipped_cluster",
                                        fields: ["dropped": candidates.count - liveCandidates.count])
                 }
-                self.handleInstructionCandidate(blocks: (self.menuScreenActive || self.systemScreenRecent || self.phoneScreenRecent || phoneNow || self.bookScreenRecent) ? [] : liveCandidates,
-                                                videoSize: videoSize)
+                let screenOwnedElsewhere = self.menuScreenActive || self.systemScreenRecent || self.phoneScreenRecent || phoneNow || self.bookScreenRecent
+                self.handleInstructionCandidate(blocks: screenOwnedElsewhere ? [] : liveCandidates,
+                                                videoSize: videoSize,
+                                                immediateClear: screenOwnedElsewhere)
                 self.handleMessageCard(blocks: cardBlocks, videoSize: videoSize)
             }
         }
@@ -4026,7 +4028,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func handleInstructionCandidate(
         blocks candidates: [(text: String, bounds: CGRect)],
-        videoSize: CGSize) {
+        videoSize: CGSize,
+        immediateClear: Bool = false) {
         let text = candidates.map(\.text).joined(separator: "\n")
         // Addendum 21 backstop: a candidate taller than six lines is
         // a screenful of menu items the watch bands swept up, not a
@@ -4041,7 +4044,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             instructionCandidateText = ""
             if instructionOverlayShown || !instructionTranslatingText.isEmpty {
                 instructionMissCount += 1
-                if instructionMissCount >= 6 {
+                // Addendum 78: an empty candidate list means one of
+                // two very different things — OCR missed a prompt
+                // that is still on screen (grace period: wait for 6
+                // misses so a real prompt doesn't flicker away), or
+                // the screen has just become owned by the menu/phone/
+                // book/system display path (call site passes
+                // immediateClear: true). The grace period was applied
+                // to both cases alike, so a stale instruction chip
+                // (e.g. phone dialogue OCR'd once before phone cues
+                // were detected) stayed on screen for up to 6 scans
+                // after the phone plates had already taken over the
+                // same text — a visible double-display/overlap
+                // (session-CF4799BC, 04:46:08-04:46:15: "Bad news..."
+                // chipped once, then redisplayed complete as a phone
+                // plate while the stale chip was still up). The
+                // owning screen already has its own display; the chip
+                // must yield on the first frame, not the sixth.
+                if immediateClear || instructionMissCount >= 6 {
                     if instructionOverlayShown {
                         instructionOverlay?.orderOut(nil)
                         instructionOverlayShown = false
