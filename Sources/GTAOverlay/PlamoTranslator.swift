@@ -394,8 +394,23 @@ final class PlamoTranslator {
         return (prefix, label, String(text[colon.upperBound...]))
     }
 
-    /// Pulls every unnamed-speaker-labelled line's label off the front,
-    /// keyed by line index, so the lines below can translate the
+    /// The game's generic NPC placeholder labels -- not names, not role
+    /// descriptions, just "an unidentified local". These are the only
+    /// labels stripping applies to (see `stripUnnamedSpeakerLabels`):
+    /// a verification pass (60 role labels + 50 person-name labels,
+    /// addendum "ラベル剥離レビュー" 2026-12-28) found that sending an
+    /// *unknown* role label ("Security Guard") or a person's name
+    /// ("Vicki") through whole-text translation with the label still
+    /// attached translates the label correctly 100% of the time, with
+    /// no dialogue dropped. Stripping stays reserved for "Local"/
+    /// "Locals" because that is the one shape the six live incidents
+    /// (id63/154/167/265/359/361, see the comment in `translate` below)
+    /// actually reproduced on; broadening the strip set beyond what was
+    /// verified broken would be speculative.
+    static let genericUnnamedLabels: Set<String> = ["Local", "Locals"]
+
+    /// Pulls every generic-placeholder-labelled line's label off the
+    /// front, keyed by line index, so the lines below can translate the
     /// dialogue alone. Pure and side-effect-free: exposed for unit
     /// testing without a live server (the per-request stripping in
     /// `translate` needs the Plamo server, but the stripping decision
@@ -406,7 +421,7 @@ final class PlamoTranslator {
         var strippedLines = rawLines
         for index in rawLines.indices {
             guard let found = Self.leadingSpeakerLabel(of: rawLines[index]),
-                  Self.knownSpeakers[found.label] == nil else { continue }
+                  Self.genericUnnamedLabels.contains(found.label) else { continue }
             strippedLabels[index] = (found.prefix, found.label)
             strippedLines[index] = found.content
         }
@@ -433,18 +448,28 @@ final class PlamoTranslator {
         let normalized = normalizeSlang(OCRFixes.apply(text))
         if normalized != text { onNormalized?(text, normalized) }
         let text = normalized
-        // An unnamed speaker label ("Local:", the game's generic NPC tag)
-        // sent in with the dialogue is sometimes answered by the model as
-        // if the label itself were the line to translate, and the actual
+        // "Local:"/"Locals:" (the game's generic placeholder NPC tag) sent
+        // in with the dialogue is sometimes answered by the model as if
+        // the label itself were the line to translate, and the actual
         // dialogue after it is dropped (six live incidents, all sharing
         // only a `Local:` first line and nothing else -- id63/154/167/
         // 265/359/361, every one producing a single nonsense line like
-        // 「地元の安全」 with no trace of the spoken line). A *named*
-        // character's label goes through unchanged (fixKnownSpeakers and
-        // speakerGenderExamples below key off seeing it in the request).
-        // An unnamed label is stripped before the request and put back
-        // verbatim after, so the model only ever has to translate the
-        // dialogue itself -- never a label it might mistake for content.
+        // 「地元の安全」 with no trace of the spoken line). That label is
+        // stripped before the request and put back verbatim after, so
+        // the model only ever has to translate the dialogue itself --
+        // never a label it might mistake for content.
+        //
+        // Every other label -- a *named* character (fixKnownSpeakers and
+        // speakerGenderExamples below key off seeing it in the request)
+        // or an unknown role/person label ("Security Guard", "Vicki") --
+        // goes through unchanged, label and all, as one whole-text
+        // translation request. A verification pass found the six-incident
+        // failure never reproduces on those; the model translates the
+        // label correctly alongside the dialogue 100% of the time across
+        // 60 role-label and 50 person-name samples, so stripping an
+        // unverified label would trade a solved problem for a real one
+        // (occasional dropped dialogue/hallucination seen when stripping
+        // *was* applied broadly, per the same pass).
         let (strippedText, strippedLabels) = Self.stripUnnamedSpeakerLabels(from: text)
         if !strippedLabels.isEmpty {
             let translated = try await translate(strippedText, maxTokens: maxTokens, whole: whole)

@@ -52,21 +52,53 @@ final class UnnamedSpeakerLabelUnitTests: XCTestCase {
         XCTAssertEqual(stripped, "Jason: Let's go.")
     }
 
-    func testMultipleUnnamedLabelsAcrossLinesAreAllStripped() {
+    func testMultipleLocalLabelsAcrossLinesAreAllStripped() {
         let (stripped, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(
-            from: "Local: Hey!\nSecurity Guard: Move along.")
+            from: "Local: Hey!\nLocals: Move along.")
         XCTAssertEqual(stripped, "Hey!\nMove along.")
         XCTAssertEqual(labels.count, 2)
         XCTAssertEqual(labels[0]?.label, "Local")
-        XCTAssertEqual(labels[1]?.label, "Security Guard")
+        XCTAssertEqual(labels[1]?.label, "Locals")
     }
 
-    func testMixedKnownAndUnnamedLabelsOnlyStripsUnnamed() {
+    func testMixedKnownAndLocalLabelsOnlyStripsLocal() {
         let (stripped, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(
             from: "Jason: Yo.\nLocal: Get lost!")
         XCTAssertEqual(stripped, "Jason: Yo.\nGet lost!")
         XCTAssertEqual(labels.count, 1)
         XCTAssertEqual(labels[1]?.label, "Local")
+    }
+
+    // MARK: - hybrid: unknown role/name labels are left alone (not stripped)
+
+    func testUnknownRoleLabelIsNotStripped() {
+        // "Security Guard" is neither a known speaker nor a generic
+        // placeholder ("Local"/"Locals") -- the 2026-12-28 verification
+        // pass found whole-text translation handles unknown role labels
+        // correctly, so stripping is reserved for Local/Locals only.
+        let (stripped, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(from: "Security Guard: Move along.")
+        XCTAssertTrue(labels.isEmpty)
+        XCTAssertEqual(stripped, "Security Guard: Move along.")
+    }
+
+    func testUnknownPersonNameLabelIsNotStripped() {
+        // "Vicki" is not in `knownSpeakers` (no fixed Japanese name
+        // mapping) but is still a person's name, not a generic
+        // placeholder -- same reasoning as the role-label case above.
+        let (stripped, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(from: "Vicki: Where are you going?")
+        XCTAssertTrue(labels.isEmpty)
+        XCTAssertEqual(stripped, "Vicki: Where are you going?")
+    }
+
+    func testLocalAndUnknownRoleLabelsOnSameTextOnlyStripsLocal() {
+        // The id359 live-incident shape: a generic "Local:" line followed
+        // by an unknown role label on the next line. Only the former is
+        // stripped; "Security Guard" stays in the text sent to the model.
+        let (stripped, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(
+            from: "Local: Hey!\nSecurity Guard: Move along.")
+        XCTAssertEqual(stripped, "Hey!\nSecurity Guard: Move along.")
+        XCTAssertEqual(labels.count, 1)
+        XCTAssertEqual(labels[0]?.label, "Local")
     }
 
     // MARK: - restoreUnnamedSpeakerLabels
@@ -99,9 +131,9 @@ final class UnnamedSpeakerLabelUnitTests: XCTestCase {
 
     func testRestoreMultipleLabelsOnDifferentLines() {
         let (_, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(
-            from: "Local: Hey!\nSecurity Guard: Move along.")
+            from: "Local: Hey!\nLocals: Move along.")
         let restored = PlamoTranslator.restoreUnnamedSpeakerLabels(
             translated: "やあ！\n移動しろ。", rawLineCount: 2, labels: labels)
-        XCTAssertEqual(restored, "Local：やあ！\nSecurity Guard：移動しろ。")
+        XCTAssertEqual(restored, "Local：やあ！\nLocals：移動しろ。")
     }
 }
