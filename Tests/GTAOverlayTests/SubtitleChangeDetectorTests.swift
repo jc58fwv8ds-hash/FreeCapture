@@ -136,4 +136,52 @@ final class SubtitleChangeDetectorTests: XCTestCase {
         XCTAssertEqual(detector.flush(), "Jason: Donnie!")
         XCTAssertNil(detector.flush())
     }
+
+    func testFlushWithMetadataReturnsHeldConfidenceTopAndVideoSize() {
+        var detector = SubtitleChangeDetector()
+        let videoSize = CGSize(width: 1920, height: 1080)
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1, confidence: 0.73,
+                                      top: 0.42, videoSize: videoSize))
+        let flushed = detector.flushWithMetadata()
+        XCTAssertEqual(flushed, SubtitleChangeDetector.FlushedCandidate(
+            text: "Jason: Donnie!", confidence: 0.73, top: 0.42, videoSize: videoSize))
+    }
+
+    func testFlushWithMetadataReturnsNilWhenNothingPending() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.flushWithMetadata())
+    }
+
+    func testFlushWithMetadataIsNilWhenObserveOmitsTopAndVideoSize() {
+        var detector = SubtitleChangeDetector()
+        // observe() without top/videoSize (as every existing call site
+        // used before this metadata was added) must still compile and
+        // must not fabricate values for the fields it was never given.
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5))
+        let flushed = detector.flushWithMetadata()
+        XCTAssertEqual(flushed?.text, "Jason: Donnie!")
+        XCTAssertNil(flushed?.top)
+        XCTAssertNil(flushed?.videoSize)
+    }
+
+    func testFlushWithMetadataIsIdempotentAfterFirstCall() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5,
+                                      top: 0.2, videoSize: CGSize(width: 100, height: 50)))
+        XCTAssertNotNil(detector.flushWithMetadata())
+        XCTAssertNil(detector.flushWithMetadata())
+        // flush() (the text-only API main.swift already wires) must
+        // likewise see nothing left pending.
+        XCTAssertNil(detector.flush())
+    }
+
+    func testFlushTextOnlyAndFlushWithMetadataAgreeOnTextForSameCandidate() {
+        var detectorA = SubtitleChangeDetector()
+        var detectorB = SubtitleChangeDetector()
+        _ = detectorA.observe("Jason: Donnie!", at: 1, confidence: 0.5, top: 0.3,
+                              videoSize: CGSize(width: 10, height: 10))
+        _ = detectorB.observe("Jason: Donnie!", at: 1, confidence: 0.5, top: 0.3,
+                              videoSize: CGSize(width: 10, height: 10))
+        XCTAssertEqual(detectorA.flush(), detectorB.flushWithMetadata()?.text)
+    }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Treats a complete visible subtitle block as one translation unit.
 /// OCR often changes a few characters between frames, so a new block must
@@ -24,10 +25,24 @@ struct SubtitleChangeDetector {
     // back into ordinary multi-sighting evidence instead of being
     // confirmed on a possibly-incomplete OCR snapshot; otherwise it is
     // finalized then, one frame later than the old immediate emit.
-    private var pendingFastPath: (text: String, confidence: Float, seenAt: TimeInterval)?
+    private var pendingFastPath: (text: String, confidence: Float, seenAt: TimeInterval,
+                                   top: CGFloat?, videoSize: CGSize?)?
+
+    /// Metadata a flushed fast-path candidate carries alongside its text,
+    /// mirroring what a TranslationJob/corpus entry needs (OCRResult.top,
+    /// OCRResult.videoSize). `top`/`videoSize` are nil when the caller
+    /// (e.g. existing tests, or an `observe` call that omits them) never
+    /// supplied them for that sighting.
+    struct FlushedCandidate: Equatable {
+        let text: String
+        let confidence: Float
+        let top: CGFloat?
+        let videoSize: CGSize?
+    }
 
     mutating func observe(_ rawText: String, at time: TimeInterval,
-                          confidence: Float = 1) -> String? {
+                          confidence: Float = 1,
+                          top: CGFloat? = nil, videoSize: CGSize? = nil) -> String? {
         let text = Self.normalize(rawText)
         let finalizedPending = resolvePendingFastPath(nextText: text, at: time)
 
@@ -65,7 +80,8 @@ struct SubtitleChangeDetector {
         candidateSeenAt = time
         if totalSightings == 1 && time - previousSeenAt > 0.5 &&
             confidence >= 0.45 && Self.isShortSpeakerLine(text) {
-            pendingFastPath = (text: candidate, confidence: bestConfidence, seenAt: candidateSeenAt)
+            pendingFastPath = (text: candidate, confidence: bestConfidence, seenAt: candidateSeenAt,
+                               top: top, videoSize: videoSize)
             resetCandidate()
             return finalizedPending
         }
@@ -103,7 +119,8 @@ struct SubtitleChangeDetector {
     /// (confirmation via the next frame) and flush (confirmation via
     /// end-of-input), so both go through the same current/currentKey update.
     private mutating func finalizePendingFastPath(
-        _ pending: (text: String, confidence: Float, seenAt: TimeInterval)
+        _ pending: (text: String, confidence: Float, seenAt: TimeInterval,
+                    top: CGFloat?, videoSize: CGSize?)
     ) -> String {
         current = pending.text
         currentKey = Self.comparisonKey(current)
@@ -113,10 +130,26 @@ struct SubtitleChangeDetector {
     /// Finalizes a still-held fast-path candidate at end of input (EOF or
     /// stop), so a one-off short speaker line captured on the final frame
     /// is not silently discarded. Returns nil if nothing is pending.
+    /// Text-only for callers that don't need metadata; see
+    /// `flushWithMetadata()` for the version that also returns the
+    /// confidence/top/videoSize needed to build a TranslationJob.
+    @discardableResult
     mutating func flush() -> String? {
         guard let pending = pendingFastPath else { return nil }
         pendingFastPath = nil
         return finalizePendingFastPath(pending)
+    }
+
+    /// Same finalization as `flush()`, but returns the fast-path
+    /// candidate's confidence/top/videoSize alongside its text, so a
+    /// caller (main.swift, not wired yet) can build a TranslationJob
+    /// from an EOF/stop flush instead of only logging the text.
+    mutating func flushWithMetadata() -> FlushedCandidate? {
+        guard let pending = pendingFastPath else { return nil }
+        pendingFastPath = nil
+        let text = finalizePendingFastPath(pending)
+        return FlushedCandidate(text: text, confidence: pending.confidence,
+                                top: pending.top, videoSize: pending.videoSize)
     }
 
     private mutating func resetCandidate() {
