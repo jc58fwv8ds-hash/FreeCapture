@@ -591,7 +591,9 @@
   },
   {
     "from": "you're paying for that",
-    "to": "you will pay for that"
+    "to": "you will pay for that (retaliation threat) — but literally \"you owe money for that\" when said about a bill, damaged item, or purchase",
+    "context": true,
+    "note": "日常語の固定置換監査(2026-12-27)で発見：無条件置換だと「それの代金を払え」という文字通りの請求（会計・弁償）の場面でも強制的に「お前は報いを受ける」という脅し文句に誤訳される。脅しの場面か支払い要求の場面かは文脈依存のためcontext指定に変更"
   },
   {
     "from": "emf",
@@ -667,7 +669,9 @@
   },
   {
     "from": "50k run",
-    "to": "50-kilometer run"
+    "to": "a run worth $50,000 (a heist/job payout) — but literally a 50-kilometer run when the scene is about running/racing",
+    "context": true,
+    "note": "日常語の固定置換監査(2026-12-27)で発見：GTA文脈では'run'が強盗・運び屋仕事を指すことが多く、'50k'は金額のことが多いが、マラソン等の場面では文字通り50キロ走を指す。無条件置換だと常に距離と誤訳されるためcontext指定に変更"
   },
   {
     "from": "jacks you with",
@@ -675,19 +679,27 @@
   },
   {
     "from": "i'm good.",
-    "to": "i'm fine."
+    "to": "i'm fine (reassurance) — but \"no thanks\" when declining an offer, or \"I'm skilled at this\" when boasting",
+    "context": true,
+    "note": "日常語の固定置換監査(2026-12-27)で発見：\"I'm good\"は体調・安否の「大丈夫」以外に、誘いを断る「結構です」、腕前を誇る「得意だ」の意味でも頻出する超多義フレーズ。無条件置換だと断りの場面や自慢の場面でも常に「大丈夫」に誤訳されるためcontext指定に変更"
   },
   {
     "from": "i'm good,",
-    "to": "i'm fine,"
+    "to": "i'm fine (reassurance) — but \"no thanks\" when declining an offer, or \"I'm skilled at this\" when boasting",
+    "context": true,
+    "note": "同上（\"i'm good.\"参照）"
   },
   {
     "from": "i'm good!",
-    "to": "i'm fine!"
+    "to": "i'm fine (reassurance) — but \"no thanks\" when declining an offer, or \"I'm skilled at this\" when boasting",
+    "context": true,
+    "note": "同上（\"i'm good.\"参照）"
   },
   {
     "from": "im good.",
-    "to": "i'm fine."
+    "to": "i'm fine (reassurance) — but \"no thanks\" when declining an offer, or \"I'm skilled at this\" when boasting",
+    "context": true,
+    "note": "同上（\"i'm good.\"参照）"
   },
   {
     "from": "bailed me out",
@@ -16820,8 +16832,8 @@
   },
   {
     "from": "blow me",
-    "to": "screw you (contemptuous dismissal, not literal)",
-    "note": "軽蔑的な拒絶の決まり文句。session-CF4799BC live 2026-12-27 03:46:42 (id 49): \"So you can blow me, princess fucking perfect!\"が「だから息を吹きかけてよ」と直訳され、侮蔑の意味が消えた"
+    "to": "screw you",
+    "note": "軽蔑的な拒絶の決まり文句。直訳不可。session-CF4799BC live 2026-12-27 03:46:42 (id 49): \"So you can blow me, princess fucking perfect!\"が「だから息を吹きかけてよ」と直訳され、侮蔑の意味が消えた。session-5D64C603 live 2026-12-27 (id 59/60): to欄の英語注釈「(contemptuous dismissal, not literal)」がそのまま和訳されて出力に漏れ、「ふざけんな（軽蔑的な切り捨て、文字通りの意味ではない）」と表示される二次被害があったため、to欄から注釈を除去"
   },
   {
     "from": "on the house",
@@ -16836,9 +16848,9 @@
   },
   {
     "from": "a vet like me",
-    "to": "a veteran (experienced person) like me",
+    "to": "a veteran like me",
     "context": true,
-    "note": "ここでの vet は獣医ではなくベテラン（経験者）の意味。session-CF4799BC live 2026-12-27 03:56:22 (id 184): ストリップクラブのダンサーが自分を指して言った\"that's the least you could do for a vet like me\"が「俺みたいな獣医にはそれくらいはしてもらわないとな」と誤訳"
+    "note": "ここでの vet は獣医ではなくベテラン（経験者）の意味。session-CF4799BC live 2026-12-27 03:56:22 (id 184): ストリップクラブのダンサーが自分を指して言った\"that's the least you could do for a vet like me\"が「俺みたいな獣医にはそれくらいはしてもらわないとな」と誤訳。to欄の英語注釈「(experienced person)」が和訳されて出力に漏れる危険があったため除去（blow meと同型の不具合、未発生だが予防）"
   },
   {
     "from": "hooker",
