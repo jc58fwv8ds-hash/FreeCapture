@@ -70,10 +70,49 @@ final class SubtitleChangeDetectorTests: XCTestCase {
         XCTAssertNil(detector.observe("Kilo lima mike november oscar", at: 0.5))
     }
 
-    func testBriefSpeakerLineCanBeEmittedFromOneFrame() {
+    func testBriefSpeakerLineEmitsOneFrameLaterOnceLookaheadConfirms() {
         var detector = SubtitleChangeDetector()
-        XCTAssertEqual(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5),
+        // The fast path no longer emits on the first sighting: it is
+        // held until the next frame confirms it (one-frame lookahead).
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5))
+        XCTAssertEqual(detector.observe("Jason: Donnie!", at: 1.25, confidence: 0.5),
                        "Jason: Donnie!")
-        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1.25, confidence: 0.5))
+    }
+
+    func testFastPathLookaheadHoldsWhenNextFrameIsStillExtending() {
+        var detector = SubtitleChangeDetector()
+        // "Jason: Don!" triggers the fast path at t=1 (gap > 0.5s).
+        XCTAssertNil(detector.observe("Jason: Don!", at: 1, confidence: 0.5))
+        // The next frame is a rough (not strict) match -- OCR still
+        // settling on the same line -- so it must NOT be confirmed as
+        // a false-positive emission of the incomplete first snapshot.
+        XCTAssertNil(detector.observe("Jason: Donnie", at: 1.25, confidence: 0.5))
+        // A third rough sighting resolves it through the ordinary
+        // multi-sighting path, not the (already-discarded) fast path.
+        let emitted = detector.observe("Jason: Donnie!", at: 1.5, confidence: 0.5)
+        XCTAssertNotNil(emitted)
+    }
+
+    func testFastPathLookaheadConfirmsImmediatelyWhenNextFrameIsUnrelated() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5))
+        // A completely unrelated next caption means the held line was
+        // genuinely final, so it is confirmed (one frame later) instead
+        // of being held waiting for a match that will never come.
+        XCTAssertEqual(detector.observe("A long unrelated caption with no relation at all", at: 1.1),
+                       "Jason: Donnie!")
+    }
+
+    func testFastPathLookaheadDoesNotLeakAcrossBlankOrEndOfStream() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5))
+        // The subtitle disappearing also confirms the held line was
+        // final; it must be emitted exactly once, not repeated on
+        // later blank frames, and no pending state must linger after
+        // a long silence (the existing 2.5s current-subtitle clear).
+        XCTAssertEqual(detector.observe("", at: 1.1), "Jason: Donnie!")
+        XCTAssertNil(detector.observe("", at: 1.2))
+        XCTAssertNil(detector.observe("", at: 5.0))
+        XCTAssertEqual(detector.current, "")
     }
 }

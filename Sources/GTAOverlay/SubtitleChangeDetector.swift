@@ -17,23 +17,34 @@ struct SubtitleChangeDetector {
     private var bestConfidence: Float = -1
     private var lastSeenAt: TimeInterval = 0
 
+    // A one-off short speaker line (the "fast path") is no longer emitted
+    // on its single sighting. It is held here for exactly one more
+    // observe() call, which acts as a one-frame lookahead: if the next
+    // frame shows the same caption still evolving, the held text folds
+    // back into ordinary multi-sighting evidence instead of being
+    // confirmed on a possibly-incomplete OCR snapshot; otherwise it is
+    // finalized then, one frame later than the old immediate emit.
+    private var pendingFastPath: (text: String, confidence: Float, seenAt: TimeInterval)?
+
     mutating func observe(_ rawText: String, at time: TimeInterval,
                           confidence: Float = 1) -> String? {
         let text = Self.normalize(rawText)
+        let finalizedPending = resolvePendingFastPath(nextText: text, at: time)
+
         if text.isEmpty {
             resetCandidate()
             if time - lastSeenAt > 2.5 {
                 current = ""
                 currentKey = ""
             }
-            return nil
+            return finalizedPending
         }
 
         let previousSeenAt = lastSeenAt
         lastSeenAt = time
         if Self.matchesCurrent(text, current) {
             resetCandidate()
-            return nil
+            return finalizedPending
         }
         if totalSightings > 0 && time - candidateSeenAt <= 1.0 &&
             Self.roughlySame(text, candidate) {
@@ -54,11 +65,39 @@ struct SubtitleChangeDetector {
         candidateSeenAt = time
         if totalSightings == 1 && time - previousSeenAt > 0.5 &&
             confidence >= 0.45 && Self.isShortSpeakerLine(text) {
-            return emitCandidate(latest: true)
+            pendingFastPath = (text: candidate, confidence: bestConfidence, seenAt: candidateSeenAt)
+            resetCandidate()
+            return finalizedPending
         }
-        if strongSightings >= 2 { return emitCandidate(latest: true) }
-        if totalSightings >= 3 { return emitCandidate(latest: false) }
-        return nil
+        if strongSightings >= 2 { return finalizedPending ?? emitCandidate(latest: true) }
+        if totalSightings >= 3 { return finalizedPending ?? emitCandidate(latest: false) }
+        return finalizedPending
+    }
+
+    /// Resolves a held fast-path candidate against the next incoming
+    /// frame. A frame that is empty, arrives more than 1.0s later (the
+    /// same staleness window used for ordinary candidate accumulation),
+    /// or simply isn't a rough match for the held text means the held
+    /// line never extended, so it is finalized (returned) now. A frame
+    /// that roughly matches within that window is folded back into the
+    /// ordinary candidate/sighting state so the existing multi-sighting
+    /// logic decides when it is actually confirmed.
+    private mutating func resolvePendingFastPath(nextText: String, at time: TimeInterval) -> String? {
+        guard let pending = pendingFastPath else { return nil }
+        pendingFastPath = nil
+        if !nextText.isEmpty && time - pending.seenAt <= 1.0 &&
+            Self.roughlySame(nextText, pending.text) {
+            candidate = pending.text
+            strongSightings = 1
+            totalSightings = 1
+            bestCandidate = pending.text
+            bestConfidence = pending.confidence
+            candidateSeenAt = pending.seenAt
+            return nil
+        }
+        current = pending.text
+        currentKey = Self.comparisonKey(current)
+        return pending.text
     }
 
     private mutating func resetCandidate() {
