@@ -827,5 +827,20 @@
     "user": "community safe",
     "assistant": "地域の安全",
     "note": "session-D14651AA live 2026-12-27 (reading block): 新聞見出し\"Thank you for keeping our community safe\"の断片\"community safe\"（地域を安全に保つ、のsafeは形容詞）が「コミュニティ金庫」（貯金箱の意味のsafe）と誤訳された"
+  },
+  {
+    "user": "Security Guard: Baby, you a two at best,\nwe only accepting sevens and up.",
+    "assistant": "警備員：ベイビー、お前はせいぜい2点ってとこだ。\nうちは7点以上しか受け付けてねえよ。",
+    "note": "session-5D64C603 live 2026-12-27 (20:40 JST以降window, id 24): 容姿を10点満点で採点する皮肉（\"a two\"/\"sevens and up\"は点数）が「2つまで」「7歳以上のみ受け付ける」と個数・年齢に誤訳された"
+  },
+  {
+    "user": "Locals: I got your plates!",
+    "assistant": "地元の人々：ナンバープレートもらったぞ！",
+    "note": "session-5D64C603 live 2026-12-27 (20:40 JST以降window, id 31): 車から盗ったナンバープレートの意味の\"plates\"が「皿」と誤訳された"
+  },
+  {
+    "user": "Criminal: Mira mamaguevo, I've been doing plates all fucking day.",
+    "assistant": "犯罪者：聞けクソ野郎、一日中ナンバープレートを捌いてたんだよ。",
+    "note": "session-5D64C603 live 2026-12-27 (20:40 JST以降window, id 103): 窃盗車のナンバープレート交換作業の意味の\"doing plates\"が「皿洗い」と誤訳された。同session内でplates→皿への誤訳が2件出たため型として採録"
   }
 ]
