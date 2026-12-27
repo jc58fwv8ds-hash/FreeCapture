@@ -187,6 +187,14 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// about 4.6 times the slowest in-process perform of the day
     /// (435 ms over 44,917).
     static let workerSubtitleDeadline: TimeInterval = 2
+    /// Base OCR polling period (speed32 §OCR poll). Diagnostic logs
+    /// (5 sessions, 64,372 ocr_frame completions, 2026-12-27) put
+    /// ocr_ms at p50 89.6 ms / p90 140.7 ms / p95 154.0 ms, comfortably
+    /// under 150 ms: only 6.35 % of completions overrun it, vs. 18.8 %
+    /// at 125 ms, so 150 ms was chosen over a further cut. The
+    /// `!processing` guard below means an overrun only stretches that
+    /// one gap to ocr_ms, never queues a backlog.
+    static let ocrPollInterval: TimeInterval = 0.15
     /// The subtitle OCR worker pool (5W-3, hot standby since note
     /// 2156), created on first use. Guarded by ocrSwapLock.
     private var subtitleWorker: OCRWorkerPool?
@@ -264,7 +272,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     // frame signature are shared, under stateLock.
     private var lastOCRBandSignature: [UInt8] = []
     private var lastOCRTextiness = 0
-    private var loggedOCRInterval: Double = 0.25
+    private var loggedOCRInterval: Double = CaptureSource.ocrPollInterval
     private var lastWakeLoggedAt: Double = 0
     private var lastSubtitleTextAtStorage: Double = 0
     private var latestFullSignatureStorage: [UInt8] = []
@@ -1194,7 +1202,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             videoWindowFrames = 0
             videoWindowStartedAt = capturedAt
         }
-        guard !stopped, !processing, capturedAt - lastSampleAt >= 0.25 else { return }
+        guard !stopped, !processing, capturedAt - lastSampleAt >= Self.ocrPollInterval else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             deliverError(CaptureError.frameUnavailable)
             return
@@ -1218,7 +1226,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         // Addendum 41 (user request 2026-12-26 (Sat)): no idle
         // thinning; the first line after a quiet spell waited up to
         // a second for OCR while translation itself takes ~40 ms.
-        let interval: Double = 0.25
+        let interval: Double = Self.ocrPollInterval
         if interval != loggedOCRInterval {
             loggedOCRInterval = interval
             onDiagnostic?("subtitle_ocr_interval", ["interval_s": interval,
@@ -1233,7 +1241,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         // low. The band-change rule of the first cut woke on almost
         // every frame in moving scenes.
         let frameTextiness = Self.textiness(pixelBuffer)
-        if interval > 0.25, capturedAt - lastSampleAt < interval {
+        if interval > Self.ocrPollInterval, capturedAt - lastSampleAt < interval {
             // Recalibrated on dialogue (5 sessions, 23:2x): speaker-line
             // frames scored 21-343 (none below 20), empty frames above
             // 20 only 10.3 % of the time (33 % at the old 10).
