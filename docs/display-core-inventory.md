@@ -793,6 +793,71 @@ H1の2テストの直後）を追加。`ReadingOverlayWindow`を直接構築し�
 並行していた速度担当セッションのコミットa4950ec（`Sources/GTAOverlay/OCRWorker.swift`のみ、+5/-1行）は
 テストファイルを一切変更しておらず、テスト数には寄与していない）。コミット543fe5b。**実画面は今回未実施。**
 
+**2026-12-28 11:3x再開: 残2件の検証（コード読解のみ、main.swift不触、docsのみ）**
+
+今回はmain.swiftの編集権を持たないため、以下はいずれもコードを読んだだけの確定であり、実装はしていない。
+
+**(a) `instruction_redrifted`経由の`show()`は#6と同じ`OverlaySuppression`ゲートを通る——確定。**
+main.swift:4298-4306の`promptMatches`分岐（同一プロンプトのドリフト更新）は4301行目で
+`instructionOverlay?.show(blocks: refreshed.blocks, videoSize: videoSize, obstacles: instructionObstacles)`
+を呼ぶ。`instructionOverlay`は`ReadingOverlayWindow?`型（main.swift:1054の宣言）で、その`show(blocks:...)`
+（ReadingOverlay.swift:98-111）の先頭は`guard !OverlaySuppression.suppressed else { return }`
+（ReadingOverlay.swift:100）。543fe5bで`windowDidMiniaturize`（main.swift:2534）が直接
+`OverlaySuppression.suppressed = true`を立てるようになったため、ミニマイズ中はこのゲートで
+`instruction_redrifted`側の`show()`も無発火になる——#6と全く同じフラグ・同じガード文なので、
+前回「分けて検証していない」としていた派生経路も543fe5bの修正で一緒に塞がれている。追加修正は不要。
+
+なお4300/4305行目はこの`show()`呼び出しの前後で`alignOverlay()`を呼んでいるが、ミニマイズ中は
+`alignOverlay`自体が手前のガード`guard let preview, let overlay, !preview.isMiniaturized else { return }`
+（main.swift:7600）で即`return`するため、ここでの`alignOverlay()`呼び出しはミニマイズ中は
+`suppressed`の値に一切触れない（`suppressed = !previewVisible`の行、main.swift:7610には到達しない）。
+つまり`windowDidMiniaturize`が立てた`true`がこの経路によって誤って巻き戻される心配もない。
+
+**(b) フラッピング仮説（43組・最大42.0秒）との関係——無関係と確定（構造的に排他な分岐）。**
+`handleInstructionCandidate`（main.swift:4236〜）は`guard !candidates.isEmpty else { ... return }`
+（main.swift:4250-4286、ここが`instructionMissCount`加算とフラッピング仮説の対象である
+`screenOwnedElsewhere`/`immediateClear`/6ミス猶予のロジックを持つ）で早期returnする。
+`instruction_redrifted`の分岐（4288/4298-4308）はこの`guard`を通過した後、かつ
+`Self.promptMatches(text, instructionShownText)`が真の場合にのみ到達する——つまり「候補が空」
+（フラッピング仮説の前提）と「候補があり前回と同一テキスト」（instruction_redriftedの前提）は
+同一スキャンでは同時に成立し得ない、関数内で排他な分岐。フラッピング仮説が扱う42.0秒最大遅延・
+43組の`screenOwnedElsewhere`多重判定（10:0x記載）は`OverlaySuppression`に一切触れておらず
+（このパスはどのみち`candidates.isEmpty`であり`show()`自体を呼ばない）、543fe5bの修正は
+この遅延に対して効果も副作用もない。両者は独立したゲート・別の未解決課題のまま。
+
+**(c) 復帰直後の古いラベル内容の一瞬表示——`alignOverlay`の遮蔽分岐と同一特性、ミニマイズ固有の悪化要因はコード上は無し（duration差は推測、未確認）。**
+状態変数の更新は`OverlaySuppression.suppressed`の値に関わらず無条件に走る——
+`instruction_redrifted`分岐（main.swift:4303-4304、`instructionBounds`/`instructionShownResults`を更新）も、
+新規表示分岐（main.swift:4407-4417、`instructionShownText`/`instructionShownResults`/`instructionBounds`/
+`instructionOverlayShown = true`を更新したうえで4414行目の`show()`を呼ぶ）も同様。一方で描画内容
+（`ReadingOverlayWindow`の`labelsView.items`）は`show()`内部でのみ更新され、`show()`自体が
+`suppressed`中は丸ごとno-op（ReadingOverlay.swift:100）——つまり「アプリの状態（次に見せるべき内容）」
+と「画面に実際に描かれている内容」が`suppressed`中に乖離し、復帰時の`orderFrontRegardless()`
+（`alignOverlay`内、main.swift:7638/7642、占有・ミニマイズ復帰どちらも同じ経路）は内容を
+再描画せずに古いキャンバスをそのまま前面化する。この乖離の発生機構自体は占有（`windowDidChangeOcclusionState`
+→`alignOverlay`、main.swift:7609-7610で`suppressed`を再計算）でもミニマイズでも**コード上完全に同一**
+——新しい特性ではない。
+
+また、スキャン自体がウィンドウの可視状態を見ずに走り続ける点も両者で共通:
+`screenScanIdleSkip`（main.swift:3339-3356）のアイドル判定は`capture.secondsSinceSubtitleText`と
+各オーバーレイの`Shown`フラグのみを見ており、`preview.isMiniaturized`にも`occlusionState`にも一切
+依存しない（grep確認、isMiniaturized/occlusionStateの参照はwindowDidMiniaturize自身とalignOverlay
+内のみ）。したがって「ミニマイズ中だけスキャンが止まる／速くなる」といった非対称性はコード上存在せず、
+状態の乖離が蓄積する**仕組み**は占有時もミニマイズ時も同じレートで進む。
+
+コードから確定できるミニマイズ固有の悪化要因は無い。唯一考えられる差は「典型的な継続時間」
+（占有は他ウィンドウが一瞬かぶる程度で`occlusionState`はすぐ`.visible`に戻ることが多いのに対し、
+ミニマイズはユーザーが明示的に最小化を解除するまで任意の長さ続き得る）だが、これは**コードにも
+診断ログにも根拠がない推測**であり、今回はそう明記するに留め、確定事項としては扱わない。
+実際の継続時間分布は診断ログに`preview.isMiniaturized`/`occlusionState`の遷移時刻が記録されておらず
+（今回grep確認、該当フィールド無し）、今回のログ形式では検証できない。
+
+**未確認のまま残る点（変更なし）:** 実画面でのミニマイズ→復帰の目視確認は今回も未実施。
+浮遊チップ・復帰直後の古いラベル表示のいずれも実際に目視で再現したわけではない。
+
+`swift test`は今回docsのみの変更のため未実行（直前の11:0x時点の171 run/19 skipped/0 failuresから
+コード側の変更は無いため、件数は変わらない前提）。
+
 ### 9.2 左右重複
 
 **H1（本命）**: `dedupedBlocks`（main.swift:958、コメント自体が「短い文が左右に"二枚"として割れる」というこの症状
