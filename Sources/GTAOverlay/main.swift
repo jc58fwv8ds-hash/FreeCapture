@@ -3296,9 +3296,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     var results: [(source: String, translation: String, bounds: CGRect)] = []
                     for block in blocks {
                         if Task.isCancelled { return }
-                        let translation = await self.translateReadingBlock(block.text,
+                        var translation = await self.translateReadingBlock(block.text,
                                                                            priority: .manualReading,
                                                                            book: bookPage)
+                        // acc26: a manual re-read of the same screen within
+                        // the cache's failure TTL otherwise got the stored
+                        // "" back silently, with no retry at all -- unlike
+                        // every auto-reading call site, which already tries
+                        // once more (retryFailed: true) when the first
+                        // result is empty.
+                        if translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            translation = await self.translateReadingBlock(block.text,
+                                                                           priority: .manualReading,
+                                                                           book: bookPage, retryFailed: true)
+                        }
                         results.append((source: block.text, translation: translation,
                                         bounds: block.bounds))
                     }
@@ -3761,10 +3772,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             nextToStart += 1
                             let text = readBlocks[index].text
                             inFlight.append((index, Task {
-                                await self.translateReadingBlock(text,
+                                var value = await self.translateReadingBlock(text,
                                                                  priority: .autoReading,
                                                                  book: bookPage,
                                                                  whole: bookMode)
+                                // acc26: same retry-on-empty idiom as every
+                                // other auto-reading call site -- without
+                                // it, a page revisited inside the cache's
+                                // failure TTL stayed blank with no retry.
+                                if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    value = await self.translateReadingBlock(text,
+                                                                     priority: .autoReading,
+                                                                     book: bookPage, retryFailed: true,
+                                                                     whole: bookMode)
+                                }
+                                return value
                             }))
                         }
                         for _ in 0..<min(4, readBlocks.count) { startNext() }
@@ -6225,7 +6247,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self else { return }
             let nameJP = (ReadingPrompt.maleCharacters + ReadingPrompt.femaleCharacters)
                 .first { $0.0 == header.text }?.1
-            let bodyTranslation = await self.translateReadingBlock(body.text, priority: .instruction)
+            var bodyTranslation = await self.translateReadingBlock(body.text, priority: .instruction)
+            // acc26: same retry-on-empty idiom as the other reading call
+            // sites -- a message card revisited inside the cache's failure
+            // TTL otherwise stayed blank with no retry at all.
+            if bodyTranslation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                bodyTranslation = await self.translateReadingBlock(body.text, priority: .instruction, retryFailed: true)
+            }
             DispatchQueue.main.async {
                 self.messageCardBusy = false
                 guard self.inputGeneration == generation,
