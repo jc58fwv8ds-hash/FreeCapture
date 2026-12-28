@@ -53,6 +53,15 @@ final class ProcessCPUSamplerTests: XCTestCase {
         XCTAssertNil(ProcessCPUSampler.utilization(from: start, to: end))
     }
 
+    // Zero CPU delta (fully idle process over a nonzero wall interval)
+    // sits on the `cpuDelta >= 0` guard's boundary and must return 0.0,
+    // not nil — idle time is a valid, reportable utilization.
+    func testZeroCPUDeltaReturnsZeroNotNil() {
+        let start = ProcessCPUSample(cpuSeconds: 5.0, wallSeconds: 100.0)
+        let end = ProcessCPUSample(cpuSeconds: 5.0, wallSeconds: 101.0)
+        XCTAssertEqual(ProcessCPUSampler.utilization(from: start, to: end) ?? -1, 0.0, accuracy: 0.0001)
+    }
+
     // Sanity check that `.current()` reads a real, monotonically
     // non-decreasing CPU counter from getrusage rather than a stub.
     func testCurrentSampleReflectsActualProcessCPUTime() {
