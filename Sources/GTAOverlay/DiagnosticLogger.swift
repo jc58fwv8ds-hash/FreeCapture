@@ -90,7 +90,14 @@ final class DiagnosticLogger {
             options: [.skipsHiddenFiles]) else { return }
         let dated = entries
             .filter { $0.lastPathComponent.hasPrefix("session-")
-                && $0.pathExtension == "jsonl" }
+                && $0.pathExtension == "jsonl"
+                // session-summaries.jsonl also starts with "session-"
+                // and ends in .jsonl, so without this exclusion it's
+                // swept as if it were a dated session file: it can
+                // consume one of the 20 retention slots, or be wiped
+                // outright by the 7-day cutoff, erasing the whole
+                // rolling summary ring buffer it's meant to survive in.
+                && $0.lastPathComponent != summaryFileName }
             .map { url -> (URL, Date) in
                 let date = (try? url.resourceValues(
                     forKeys: [.contentModificationDateKey]))?

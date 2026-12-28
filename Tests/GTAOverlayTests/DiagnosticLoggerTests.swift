@@ -146,6 +146,49 @@ final class DiagnosticLoggerTests: XCTestCase {
                        "the newest summary survives the trim; oldest seeded entries are dropped")
     }
 
+    // MARK: - session-summaries.jsonl must never be swept as a session
+
+    /// session-summaries.jsonl itself starts with "session-" and ends
+    /// in .jsonl, so it matches the same name pattern sweepOldSessions
+    /// uses to find dated session files. Without an explicit exclusion,
+    /// an old-but-unwritten-to summary file is indistinguishable from a
+    /// stale session and gets evicted by the 7-day cutoff -- wiping the
+    /// whole rolling ring buffer it exists to protect.
+    func testOldSummaryFileSurvivesSevenDayCutoff() throws {
+        let dir = try makeTempDiagnosticsDir()
+        let summaryURL = dir.appendingPathComponent(DiagnosticLogger.summaryFileName)
+        try "{\"session\":\"session-ancient\",\"ocr_frame_count\":99}\n"
+            .write(to: summaryURL, atomically: true, encoding: .utf8)
+        let backdated = Date().addingTimeInterval(-8 * 24 * 3600)
+        try FileManager.default.setAttributes([.modificationDate: backdated], ofItemAtPath: summaryURL.path)
+        DiagnosticLogger.sweepOldSessions(in: dir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: summaryURL.path),
+                      "an untouched-for-8-days summary file must not be deleted by the cutoff")
+        XCTAssertEqual(readSummaryLines(in: dir).count, 1,
+                       "the pre-existing summary entry must still be readable, not wiped")
+    }
+
+    /// Same hazard via the count-20 cap instead of the 7-day cutoff: if
+    /// the summary file is counted among the "dated" session entries,
+    /// 20 genuinely newer session files can push it past index 20 and
+    /// it gets evicted (and, since it has no "phase" key, summarized
+    /// into nothing first) even though none of it is a session.
+    func testSummaryFileSurvivesWhenOutrankedByTwentySessions() throws {
+        let dir = try makeTempDiagnosticsDir()
+        let summaryURL = dir.appendingPathComponent(DiagnosticLogger.summaryFileName)
+        try "{\"session\":\"session-ancient\",\"ocr_frame_count\":99}\n"
+            .write(to: summaryURL, atomically: true, encoding: .utf8)
+        let backdated = Date().addingTimeInterval(-1 * 24 * 3600)
+        try FileManager.default.setAttributes([.modificationDate: backdated], ofItemAtPath: summaryURL.path)
+        for i in 0..<20 {
+            try writeSession(in: dir, name: "newer\(i)", frameCount: 1, ageSeconds: Double(i))
+        }
+        DiagnosticLogger.sweepOldSessions(in: dir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: summaryURL.path),
+                      "the summary file must not be counted against the 20-session retention cap")
+        XCTAssertEqual(readSummaryLines(in: dir).count, 1)
+    }
+
     func testPercentilesOfSingleSampleReturnThatSample() {
         let stats = DiagnosticLogger.percentiles([42.0])
         XCTAssertEqual(stats["p50"], 42.0)
