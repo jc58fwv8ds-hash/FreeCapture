@@ -494,6 +494,53 @@ instructionOverlay自身の直近の描画が走った直後は、instructionObs
 instructionの座標が返る、2件目: 空配列になる）。`swift build`クリーン、`swift test`159件実行・19 skipped・
 0 failures。**実画面では未確認**——この修正が実際の二重表示を解消するかどうかはプレイ中の目視でのみ判断できる。
 
+**H2確定（showPlatesがmirroredChipRectsを書かない件）、2026-12-28 09:0x、コード変更なし:**
+H1修正後のコードで再確認。`showPlates(_:)`（ReadingOverlay.swift:80-90）は`labelsView.plates`をセットして
+`needsDisplay`するだけで、`draw()`の`plates`分岐（ReadingOverlay.swift:234-239）に入る——この分岐は
+プレートを描いたあと`if isReadingLane { Self.clearChipRects() }`（237行目）を呼ぶ。`readingOverlay`は
+`isReadingLane == true`（デフォルト、H1修正でも変更なし）なので、**プレート表示中は`mirroredChipRects`が
+書かれないどころか、描画の都度クリアされる**。書き手は`show(blocks:)`経由の`draw()`のitems分岐
+（385-389行目）だけで、プレート矩形は一度もこの変数に入らない。`chipRectsForObstacles()`の唯一の呼び出し
+（main.swift:4076、`scanForInstruction`内）はこの値をそのまま`instructionObstacles`に使うため、
+プレート表示中に指示チップが出ればプレートの位置を一切避けない——ドキュメントの既存記述通り、構造的な
+欠落として確定。
+
+**実害は確認できず、構造的に到達不能と判断（file:lineで裏付け、ログは未参照）:**
+`showPlates`の呼び出しは3箇所のみ（main.swift:5801 `addPlates`／6257 `presentReading`の電話分岐／
+6327 `presentReading`のメニュー分岐）、すべて電話・メニュー・設定・マップ画面の文脈。これに対し
+`scanForInstruction`は毎スキャン`screenOwnedElsewhere = menuScreenActive || systemScreenRecent ||
+phoneScreenRecent || phoneNow || bookScreenRecent`（main.swift:4135）を計算し、真なら
+`handleInstructionCandidate`へ空配列＋`immediateClear: true`を渡して指示チップを即時クリアする
+（main.swift:4136-4138、addendum 78の仕組み）。`lastPhoneScreenAt`/`lastSystemScreenAt`は
+`screen.phone`/`screen.system`が真になった**まさにそのスキャン**でスタンプされ（main.swift:3667-3668、
+addendum 79がreading-auto scanの確定信号に揃えた経緯）、`menuScreenActiveUntil`も同じメニュー検出の
+瞬間に3秒延長される（main.swift:4545-4553）。つまり`showPlates`を呼ぶ条件が成立する瞬間、同じ画面種別の
+ラッチが指示チップ側のゲートも同時に真にする——プレートが出ている間、指示チップはこのゲートにより
+構造的に描画自体が起こらない。したがって「プレートが指示チップの障害物になっていない」というH2の欠落は
+コード上は実在するが、**それが指示チップの誤配置として画面に現れる経路は今回のコード読解の範囲では
+見つからなかった**。この結論はログ（診断イベント）を今回読み直して得たものではなく、コードの追跡のみに
+基づく——ログでの追加裏付けは次回以降の課題として残る。
+
+**今回は未修正（理由）:** (2)の条件に照らすと、ReadingOverlay.swift単体で完結し
+main.swiftの変更は不要（`chipRectsForObstacles()`のシグネチャ・main.swift:4076の呼び出しは無変更のまま
+プレート矩形を返せる）という点は満たせる。しかし確認した通り指示チップはプレート表示中に構造的に描画
+されないため、この書き込みを足しても**現状の挙動を一切変えない**（境界テストを書いても「変わらないこと」
+しか示せない）。一方で将来`screenOwnedElsewhere`のゲートを緩める判断（指示チップとプレートの共存を許す
+方向の仕様変更）が入れば、このmirroredChipRects配線は意味を持つようになる——だがその判断自体は
+このゲートを所有するmain.swift側の仕様判断であり、表示担当がReadingOverlay.swift単独で先取りして
+良いかは割れる（今は死んでいる経路に配線だけ足す保守コストと、将来の手戻りを避ける利点のどちらを取るか）。
+よって実装せず、次回main.swift側でこのゲートを変更する判断が出た場合の最小差分案だけ残す。
+
+**次回main.swift編集時の最小差分案（ReadingOverlay.swift側、未実装）:** `draw()`の`plates`分岐
+（234-239行目）で`Self.clearChipRects()`を呼ぶ代わりに、`isReadingLane`のときだけ
+`Self.mirroredChipRects = plates.map { $0.rect }`のように書き込む（ロックは既存の`chipRectsLock`を再利用）。
+`items`が空に戻った別の分岐（240-243行目、プレートもチップも無い状態）は従来通りクリアのままでよい。
+この変更だけなら`chipRectsForObstacles()`の返り値がプレート表示中は空配列からプレート矩形の配列に変わる
+だけで、呼び出し側main.swift:4076は無修正のまま新しい障害物を受け取れる。ただし上記の通り、これを
+「有効化」として意味あるものにするには、main.swift側で`screenOwnedElsewhere`がプレート表示中の指示チップ
+描画を許すように仕様変更される必要があり、それをしない限りこの配線は死んだままなので、単独でやる価値が
+あるかは次回main.swift担当と要相談。
+
 ### 9.2 左右重複
 
 **H1（本命）**: `dedupedBlocks`（main.swift:958、コメント自体が「短い文が左右に"二枚"として割れる」というこの症状
