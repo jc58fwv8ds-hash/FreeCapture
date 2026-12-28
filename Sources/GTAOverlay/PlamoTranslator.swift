@@ -508,7 +508,16 @@ final class PlamoTranslator {
         let inputLines = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        guard !inputLines.isEmpty else { throw TranslationError.emptyTranslation }
+        guard !inputLines.isEmpty else {
+            // Every other throw in this function logs a reason
+            // (translation_request_failed, translation_whole_rejected); this
+            // one previously didn't, so a merged whole chunk that reduces to
+            // nothing (e.g. a generic speaker label with no body line left
+            // after stripUnnamedSpeakerLabels) looked identical in the logs
+            // to a silent crash instead of a traceable empty-input case.
+            onDiagnostic?("translation_empty_input", ["whole": whole])
+            throw TranslationError.emptyTranslation
+        }
         let combined: String
         do {
             combined = try await requestTranslation(text, maxTokens: maxTokens)

@@ -36,4 +36,29 @@ final class RequestFailureClassificationTests: XCTestCase {
     func testEmptyTranslationIsClassified() {
         XCTAssertEqual(PlamoTranslator.classifyRequestFailure(TranslationError.emptyTranslation), "empty")
     }
+
+    /// A merged whole chunk that reduces to nothing (here, "Local: " --
+    /// colon *and* trailing space, so leadingSpeakerLabel's ": " match
+    /// fires and strips it to an empty body line -- unlike bare "Local:"
+    /// with no space after the colon, which leadingSpeakerLabel rejects
+    /// outright per testLabelOnlyNoContentIsNotStripped and never reaches
+    /// this guard at all) must still log a reason -- not disappear into
+    /// the generic emptyTranslation throw with no diagnostic at all, the
+    /// one gap in translate() that previously had no onDiagnostic call
+    /// before ever reaching the network.
+    func testEmptyInputAfterLabelStripLogsDiagnostic() async {
+        let translator = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
+        var logged: [(String, [String: Any])] = []
+        translator.onDiagnostic = { name, fields in logged.append((name, fields)) }
+        do {
+            _ = try await translator.translate("Local: ", whole: true)
+            XCTFail("expected emptyTranslation to be thrown")
+        } catch TranslationError.emptyTranslation {
+            // expected
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        XCTAssertTrue(logged.contains { $0.0 == "translation_empty_input" })
+        XCTAssertEqual(logged.first { $0.0 == "translation_empty_input" }?.1["whole"] as? Bool, true)
+    }
 }
