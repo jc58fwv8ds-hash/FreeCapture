@@ -521,6 +521,22 @@ final class PlamoTranslator {
             // own containsJapanese/containsForeignScript check upstream
             // reached the reading overlay unfiltered.
             guard !cleaned.isEmpty, Self.containsJapanese(cleaned), !Self.containsForeignScript(cleaned) else {
+                // This point is only reached after requestTranslation
+                // already returned normally (a transport/server throw
+                // above never gets here) -- so the rejection is the
+                // model's own deterministic answer to this exact input,
+                // not a transient failure. At temperature 0 a bare retry
+                // of the same text resends the same request and both
+                // engines (requestTranslation's own Gemma-then-Plamo
+                // fallback) are temperature 0 too, so it reproduces the
+                // same rejection. Logged so a future pass can measure
+                // that split (this case vs. a requestTranslation throw)
+                // instead of guessing from the symptom alone.
+                onDiagnostic?("translation_whole_rejected", [
+                    "reason": cleaned.isEmpty ? "empty"
+                        : !Self.containsJapanese(cleaned) ? "no_japanese" : "foreign_script",
+                    "chars": text.count
+                ])
                 throw TranslationError.emptyTranslation
             }
             return cleaned
