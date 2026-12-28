@@ -1076,3 +1076,76 @@ SubtitleChangeDetector.swift:106-111）は`observe()`の戻り値`changed`（テ
 `flushDetectorAtStop()`側で`FlushedCandidate.top/.videoSize`を使い`TranslationJob`を
 組む差分（overlay/source解体順の扱いは§10の論点のまま未解決）。(2)単独の着手は
 (1)(3)なしでは無意味なので、3つはセットで決まるまで保留するのが妥当。
+
+## 13. slice7並走比較ログの実データ監査（2026-12-28 18:xx、コード未変更）
+
+**課題**: §8のスライス7で`display_core_slice7_compare`イベント（9呼び出し箇所、
+main.swift:3522, 3540, 3571, 4719, 4725, 4755, 4761, 4774, 4795, 4984, 6064, 6090の
+計12箇所——うち`slot`値は`auto_read_book_hold`/`auto_read_growth_hold`/
+`menu_bounds`/`book`/`phone`/`generic`/`reading_ttl`/`phone_bounds`/
+`phone_bounds_known_overlap`の9種）を配線した。本節は実ログを集計し、
+coordinator側に実データを持たせる置き換えに進めてよいかを数字で確定する。
+
+**抽出条件**: ログ出力先は`DiagnosticLogger.init()`
+（Sources/GTAOverlay/DiagnosticLogger.swift:48-52）が決める
+`~/Library/Application Support/GTAOverlay/diagnostics/session-<UUID>.jsonl`。
+そこに存在する全セッションファイルに対し`grep -h "display_core_slice7_compare"`を
+実行した。
+
+**結果——該当イベント0件、かつ実アプリのセッションも0件**:
+同ディレクトリには31個の`session-*.jsonl`が存在するが、うち中身のある20個は
+いずれも75バイト・1行のみで、内容は全セッション共通で
+`{"phase":"detected",...,"confirm_latency_ms":...}`の1件だけ。
+`"detected"`フィールドを書くのはmain.swift:1769
+（`self.logger.record("detected", id: job.id, seconds: seconds, ...)`）の
+1箇所のみだが、この1行だけで他のどのphaseも一切出ていないセッションというのは
+実アプリの実行パターンとして成立しない（録画開始・字幕検出・翻訳要求など他のphaseが
+必ず伴う）。一方`Tests/GTAOverlayTests/DiagnosticLoggerTests.swift:24,32`は
+`DiagnosticLogger()`を実インスタンス化して`logger.record("detected", fields:
+["confirm_latency_ms": confirmLatencyMs as Any])`を呼ぶテストで、これは
+モックを使わず本物のファイル書き込みを行う（テスト専用の出力先切替は無い）。
+実際、全20ファイルの更新時刻は本日のswift test実行時刻（17:58〜18:09、本監査中に
+実行した`swift test`でさらに1件増え21個になった）と一致する。
+したがって**これらは全てDiagnosticLoggerTestsの副産物であり、実アプリのセッションは
+本日1件も存在しない**——アプリの起動・再起動は本課題の厳守事項で禁止されているため、
+今回の監査期間中に実データが生じる経路は最初から無かった。`display_core_slice7_compare`
+側のログ条件や呼び出し箇所そのものに欠陥があって出力されていないのではなく、
+単に実アプリが一度も走っていないことが0件の原因であると切り分けられる。
+
+**食い違いは実データ以前に構造的に0件——コードで確定済み**: 仮に実セッションログが
+あったとしても、`existing`と`coordinator`の食い違いはログ分析では検出できない。
+`isStillValid(by:echoing:)`（DisplayCoordinator.swift:104-106）の実装は
+
+```swift
+func isStillValid(by judgment: ReadingValidityJudgment, echoing verdict: Bool) -> Bool {
+    verdict
+}
+```
+
+で、引数`verdict`をそのまま返す恒等関数。9呼び出し箇所はすべて
+`"existing": <値>, "coordinator": self.displayCoordinator.isStillValid(by: ...,
+echoing: <同じ値>)`の形（例: main.swift:3522-3525）で、`coordinator`フィールドは
+`existing`と全く同じ変数を2回ログに書いているだけ。DisplayCoordinator.swift:93-103の
+コメント自身も「スライス3〜5が統合したのは各レーンの『クリア』だけで、5判定が実際に
+読む指紋・座標・タイムスタンプの『読み取り』側はまだ移していない」と明記しており、
+coordinatorは比較に使える独立状態を何も持たない。よって食い違い件数は実データの
+有無によらず常に0であり、ログがあっても無くても今回の問いには答えが出ない。
+
+**結論**: 実データは無い（理由はアプリ未起動、§13本文）。かつ実データがあっても
+現状のコードでは食い違いを検出できない（理由はisStillValidが恒等関数、同上）。
+したがって本スライスのログだけではcoordinator実データ化の判断材料にならない。
+
+**coordinator実データ化に進むための前提条件**（現状からの差分として次に必要な物）:
+(1) 5判定（§3.2、ReadingValidityJudgment各ケース）が実際に読んでいる状態——
+`lastAutoReadFingerprint`/`autoReadShownTexts`（continuationOverlap）、
+`menuShownBounds`/`phoneShownBounds`（boundsDrift）、
+`lastReadingValidationAt`（validationTTL）、既存の指紋ミスカウンタ
+（fingerprintMissCount）——をAppDelegateの個別変数からDisplaySlotStateの
+フィールド（bounds/fingerprint/shownAtは既にスキーマにあるが未代入、
+DisplayCoordinator.swift:30-37）へ実際に移し替える、スライス3〜5がまだ着手して
+いない「読み取り」側の統合。(2) (1)の後、`isStillValid(by:echoing:)`を恒等関数から
+実判定（coordinator自身のslots[...]を読んで5判定のいずれかを計算する関数）に
+置き換える。(3) (2)が入った状態で実アプリを複数セッション走らせ、
+`existing`（呼び出し側の既存ロジック）と`coordinator`（新判定）が独立した計算に
+なった後で初めて、本節と同じ集計が意味を持つ比較になる。(1)(2)なしに実アプリの
+ログだけ集めても、恒等関数である限り結果は変わらない。
