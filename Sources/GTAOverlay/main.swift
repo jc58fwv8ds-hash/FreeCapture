@@ -5685,6 +5685,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return await gatedTranslate(word, maxTokens: Self.readingTokenLimit(for: word), priority: priority)
     }
 
+    /// §9.2: whether a book/poster `whole` chunk that came back empty
+    /// should get the one Plamo-forced rescue attempt below. Extracted so
+    /// the boundary (the mirror image of the plamo->gemma rescue's own
+    /// `prompt.engine == .plamo, ReadingPrompt.current().engine != .plamo`
+    /// pair) can be asserted directly rather than only indirectly through
+    /// a network-dependent integration path.
+    static func shouldRescueWholeChunkToPlamo(whole: Bool, resultEmpty: Bool,
+                                              engine: ReadingPrompt.Engine,
+                                              currentEngine: ReadingPrompt.Engine) -> Bool {
+        whole && resultEmpty && engine == .gemma && currentEngine != .gemma
+    }
+
     /// Translates one reading-mode block at the given scheduler
     /// priority (fourth review 4R.1). Lines that exactly match a
     /// fixed UI term never reach the translator; the remaining lines go
@@ -5734,6 +5746,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 await translateReadingBlockUncached(text, priority: priority)
             }
             logger.record("reading_gemma_rescue", fields: ["ok": !result.isEmpty, "chars": text.count])
+        }
+        // §9.2 (display, 2026-12-28): a book/poster chunk's `whole: true`
+        // guard (PlamoTranslator.translate) has no per-line repair at all --
+        // unlike the rescue above, which lands on the ordinary per-line path
+        // (real sentence-split/rejoin repair) when Plamo-primary gives
+        // nothing. A whole-chunk rejection already tried Gemma AND its own
+        // in-call Plamo fallback inside that one request (gatedTranslate's
+        // addendum-54 comment, requestTranslation's unconditional fall-
+        // through below the `prompt.engine == .gemma` branch) and skips
+        // straight to throwing -- so this is the only gap left: the merged
+        // chunk is retried once, split into lines through the same
+        // translateReadingBlockUncached path the rescue above uses, forcing
+        // Plamo explicitly (not a bare retry of the same deterministic
+        // whole-mode call, which addendum 83's retryFailed note already
+        // established is a no-op at temperature 0). One attempt per block
+        // (this `if`, no loop); the single gate it touches is
+        // translationScheduler's existing 30 s acquire timeout inside
+        // translateReadingBlockUncached, not gemmaBookGate -- so this can't
+        // hold a book-chunk's Gemma slot hostage, only add up to its own
+        // per-line Plamo requests (15 s HTTP timeout each, same budget
+        // every other Plamo call already uses) on top of the display delay
+        // that already happened waiting for the whole-chunk attempt to fail.
+        if !Task.isCancelled, Self.shouldRescueWholeChunkToPlamo(
+            whole: whole, resultEmpty: result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            engine: prompt.engine, currentEngine: ReadingPrompt.current().engine) {
+            var plamoPrompt = prompt
+            plamoPrompt.engine = .plamo
+            result = await PlamoTranslator.$readingPrompt.withValue(plamoPrompt) {
+                await translateReadingBlockUncached(text, priority: priority)
+            }
+            logger.record("reading_whole_plamo_rescue", fields: ["ok": !result.isEmpty, "chars": text.count])
         }
         // Addendum 10: a translation that ends in a scrap of the
         // source the model echoed instead of translating (the Mandy

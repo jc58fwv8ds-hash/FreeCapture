@@ -1430,4 +1430,36 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.elapsedOrUnset(fiveAgo, now: now), 5, accuracy: 0.001,
                        "a stamp 5s in the past elapses to 5, not -5 or 0")
     }
+
+    /// §9.2: boundary for the new book-chunk cross-engine rescue
+    /// (`shouldRescueWholeChunkToPlamo`) -- the mirror of the existing
+    /// plamo->gemma rescue's own condition, but for a `whole: true`
+    /// book/poster chunk whose Gemma-primary attempt (which already tried
+    /// an in-call Plamo fallback once, see gatedTranslate's addendum-54
+    /// comment) came back empty. Every clause must independently gate the
+    /// rescue off, or a book-chunk failure could retry when it shouldn't
+    /// (wasting a Plamo round trip) or never retry when it should (the
+    /// exact silent-loss gap this rescue closes).
+    func testShouldRescueWholeChunkToPlamo() {
+        // All four conditions true: the rescue fires.
+        XCTAssertTrue(AppDelegate.shouldRescueWholeChunkToPlamo(
+            whole: true, resultEmpty: true, engine: .gemma, currentEngine: .bookGemma))
+        // Not a whole/merged chunk: the ordinary per-line path already has
+        // its own (plamo->gemma) rescue; this one must stay out of its way.
+        XCTAssertFalse(AppDelegate.shouldRescueWholeChunkToPlamo(
+            whole: false, resultEmpty: true, engine: .gemma, currentEngine: .bookGemma))
+        // A non-empty result is a success, not a failure to rescue.
+        XCTAssertFalse(AppDelegate.shouldRescueWholeChunkToPlamo(
+            whole: true, resultEmpty: false, engine: .gemma, currentEngine: .bookGemma))
+        // Already resolved to Plamo: that's the OTHER rescue's territory
+        // (prompt.engine == .plamo), not this one's.
+        XCTAssertFalse(AppDelegate.shouldRescueWholeChunkToPlamo(
+            whole: true, resultEmpty: true, engine: .plamo, currentEngine: .bookGemma))
+        // The user's raw setting is Gemma-only: respect that explicit
+        // choice and never force a Plamo call, same as the existing
+        // rescue's own `ReadingPrompt.current().engine != .plamo` guard
+        // respects a Plamo-only setting in the other direction.
+        XCTAssertFalse(AppDelegate.shouldRescueWholeChunkToPlamo(
+            whole: true, resultEmpty: true, engine: .gemma, currentEngine: .gemma))
+    }
 }
