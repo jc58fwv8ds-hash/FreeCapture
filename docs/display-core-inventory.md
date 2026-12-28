@@ -624,6 +624,27 @@ main.swift:4102-4104の`instruction_skipped_menu`と4112-4113/4127-4129の`instr
 上記はすべて過去ログの読み直しであり、現在のビルドで実際にチップとプレートが画面上で重なって見える
 かどうかはプレイ中の目視でのみ判断できる。
 
+**2026-12-28 10:0x 再開（main.swift編集権あり、今回のみ）:** 上記の診断追加3箇所
+（main.swift、現行行番号は4101/4111/4126付近）を実装した。挙動変更なし（既存fieldsに2件追加しただけ）。
+あわせて、未確定のまま次に残す候補原因をもう1つ記録する——`noteScreenScanForMenu`
+（main.swift:4536-4556）の`menuScreenActive`は「直前の密集スキャンと今回のフィンガープリントが
+一致した場合のみ」3秒延長され、一致しなければ`menuScreenActiveUntil = .distantPast`に即リセットされる
+（main.swift:4549-4554）。メニューのカーソル移動やリスト描画のゆらぎで1スキャンでもフィンガープリントが
+ずれると、その1ティックだけ`menuScreenActive`が偽に戻り、`screenOwnedElsewhere`（main.swift:4141）も
+偽になって`immediateClear`の速い経路が外れ、6ミスの猶予カウンタ側にフォールバックする——addendum 22の
+コメント（main.swift:4097-4100「the timed gate alone flickered off between scans」）がまさにこの
+仕組みを指しており、22で追加された`systemScreenRecent`の代替ラッチは`menuScreenActive`単体のこの
+フラッピングまでは塞がない。ただしこの仮説は実例1（session-CF4799BC、7回連続で
+`instruction_skipped_menu`が途切れず出ている＝ゲートが真であり続けたように見える）とは単純には
+整合しない——7回ともゲートが真だったなら、上記のフラッピング理論は少なくともそのまま当てはまらない。
+今回追加した`chip_shown`/`miss_count`フィールドで次回この遅延が再現すれば、`miss_count`が単調増加なのか
+（真の6ミス猶予経由）途中でリセットされているのか（clear→再表示のフラップ経由）を直接判別できるはずで、
+その結果を見てから上記のフラッピング仮説を確定/棄却する。今回はこの仮説に基づくゲートの緩和は
+実装していない——境界テストで裏付けられず、既存のメニュー誤検知防止（addendum 22本来の目的）を
+崩す点滅リスクがあるため。単一消去経路（`clearInstructionLane`）、`immediateClear`のミスカウント閾値、
+中央密集フィルタ（4131-4140）はいずれも変更していない。
+`swift build`クリーン、`swift test` 168 run/19 skipped/0 failures。**実画面は今回未確認。**
+
 ### 9.2 左右重複
 
 **H1（本命）**: `dedupedBlocks`（main.swift:958、コメント自体が「短い文が左右に"二枚"として割れる」というこの症状

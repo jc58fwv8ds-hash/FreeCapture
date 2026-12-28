@@ -4098,10 +4098,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // here — on scrolled settings lists the timed gate
                 // alone flickered off between scans and the chips
                 // leaked anyway (session 6D6DD721).
+                // §9.1 diagnostic (display-lane audit, undated candidate
+                // kept open since 5ccbada): chip_shown/miss_count let a
+                // future log read see, at the exact tick this gate went
+                // true, whether the app still believes a chip is shown/
+                // translating and how many misses it has already counted —
+                // without these, a multi-scan delay between this skip log
+                // and the eventual instruction_cleared can't be told apart
+                // from a clear-then-redisplay flap. No behavior change.
                 if self.menuScreenActive || self.systemScreenRecent {
                     self.logger.record("instruction_skipped_menu",
                                        fields: ["candidates": candidates.count,
-                                                "system": self.systemScreenRecent])
+                                                "system": self.systemScreenRecent,
+                                                "chip_shown": self.instructionOverlayShown,
+                                                "miss_count": self.instructionMissCount])
                 }
                 // Addendum 23: a phone screen's text belongs to the
                 // phone plates alone. The instruction path kept
@@ -4110,7 +4120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // (session C6C784D5).
                 if self.phoneScreenRecent {
                     self.logger.record("instruction_skipped_phone",
-                                       fields: ["candidates": candidates.count])
+                                       fields: ["candidates": candidates.count,
+                                                "chip_shown": self.instructionOverlayShown,
+                                                "miss_count": self.instructionMissCount])
                 }
                 // Addendum 25: the latches above engage only seconds
                 // after a UI screen opens. In that window the phone's
@@ -4126,7 +4138,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if phoneNow, !self.phoneScreenRecent {
                     self.logger.record("instruction_skipped_phone",
                                        fields: ["candidates": candidates.count,
-                                                "current_frame": true])
+                                                "current_frame": true,
+                                                "chip_shown": self.instructionOverlayShown,
+                                                "miss_count": self.instructionMissCount])
                 }
                 let centralCount = blocks.filter {
                     $0.bounds.midX >= 0.25 && $0.bounds.midX <= 0.75 && $0.bounds.width <= 0.5
