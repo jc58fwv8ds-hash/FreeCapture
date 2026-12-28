@@ -85,4 +85,34 @@ final class RequestFailureClassificationTests: XCTestCase {
         XCTAssertNotNil(failed)
         XCTAssertEqual(failed?.1["whole"] as? Bool, true)
     }
+
+    /// requestTranslation only opens its internal Gemma attempt when
+    /// `prompt.engine == .gemma` (PlamoTranslator.swift:940) -- an explicit
+    /// Plamo-only ReadingPrompt never reaches that branch, so it can never
+    /// hit the asymmetric Gemma-then-Plamo fall-through documented at
+    /// PlamoTranslator.swift:365-380 (addendum 54: "try the fast path,
+    /// fall back once", unconditional once inside the Gemma branch). That
+    /// asymmetry is a different, older mechanism than the explicit-engine
+    /// guards main.swift's own rescues enforce one layer up (reading_gemma_
+    /// rescue's `ReadingPrompt.current().engine != .plamo`,
+    /// shouldRescueWholeChunkToPlamo's `currentEngine != .gemma`, both
+    /// added/confirmed by 9450c89) -- this locks the Plamo side of it: no
+    /// "gemma_fallback" diagnostic is ever logged under an explicit Plamo
+    /// setting, by construction, not by a runtime check.
+    func testExplicitPlamoEngineNeverTriggersInternalGemmaFallback() async {
+        let translator = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
+        var logged: [(String, [String: Any])] = []
+        translator.onDiagnostic = { name, fields in logged.append((name, fields)) }
+        let prompt = ReadingPrompt(atmosphere: ReadingPrompt.defaultAtmosphere, tone: .original, engine: .plamo)
+        do {
+            _ = try await PlamoTranslator.$readingPrompt.withValue(prompt) {
+                try await translator.translate("Some reading-mode text.", whole: true)
+            }
+            XCTFail("expected a requestTranslation throw against a nonexistent server")
+        } catch {
+            // expected: no server listening at /nonexistent
+        }
+        XCTAssertFalse(logged.contains { $0.0 == "gemma_fallback" },
+                       "an explicit Plamo-only engine setting must never reach requestTranslation's gemma branch")
+    }
 }
