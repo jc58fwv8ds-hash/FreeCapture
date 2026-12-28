@@ -266,4 +266,112 @@ final class DisplayCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.isValidationTTLValid(now: start.addingTimeInterval(100),
                                                           currentSignature: [1, 1, 1], isBusy: false))
     }
+
+    /// docs/display-core-inventory.md §13.5: §3.2 #2 (`continuationOverlap`)'s
+    /// book-hold branch (main.swift:3518-3521) — requires a book screen, a
+    /// visible book reader, non-empty prior shown texts, and jaccard >= 0.15
+    /// against those texts. Drives the jaccard boundary exactly at, just
+    /// below, and just above the 0.15 bar with the other three gates held
+    /// true, matching the inline `>=` operator.
+    func testContinuationOverlapValidMatchesBookHoldJaccardBoundary() {
+        let coordinator = DisplayCoordinator()
+        // 0.15 = 3/20 is not reachable exactly from small finite sets, so
+        // this brackets the bar as tightly as integer set sizes allow
+        // instead of landing on it exactly.
+        let shown: Set<String> = ["a", "b", "c", "d", "e", "f"] // 6 elements
+        coordinator.observeContinuationShownTexts(shown, overlayShown: false, panelAutoShown: false)
+
+        func inlineValid(_ texts: Set<String>) -> Bool {
+            AppDelegate.jaccard(texts, shown) >= 0.15
+        }
+
+        // intersection 1 ("a"), union 7 (6 + 2 - 1) -> 1/7 ~= 0.1429: below bar.
+        let below: Set<String> = ["a", "x1"]
+        // intersection 1 ("a"), union 6 (6 + 1 - 1) -> 1/6 ~= 0.1667: above bar.
+        let above: Set<String> = ["a"]
+        for texts in [below, above] {
+            XCTAssertEqual(
+                coordinator.isContinuationOverlapValid(texts: texts, isBookScreen: true, bookReaderVisible: true),
+                inlineValid(texts),
+                "texts \(texts)"
+            )
+        }
+        XCTAssertFalse(coordinator.isContinuationOverlapValid(texts: below, isBookScreen: true, bookReaderVisible: true))
+        XCTAssertTrue(coordinator.isContinuationOverlapValid(texts: above, isBookScreen: true, bookReaderVisible: true))
+    }
+
+    /// Book hold requires every one of its four gates — a non-book screen,
+    /// an invisible reader, or empty prior shown texts must each
+    /// independently fail it even when the jaccard bar would otherwise be
+    /// cleared (main.swift:3518-3521's comma-chained `if` short-circuits on
+    /// any one of them).
+    func testContinuationOverlapBookHoldRequiresEveryGate() {
+        let coordinator = DisplayCoordinator()
+        let shown: Set<String> = ["a", "b", "c"]
+        coordinator.observeContinuationShownTexts(shown, overlayShown: false, panelAutoShown: false)
+        let texts = shown // jaccard 1.0, would clear the bar on its own
+
+        XCTAssertFalse(coordinator.isContinuationOverlapValid(texts: texts, isBookScreen: false, bookReaderVisible: true))
+        XCTAssertFalse(coordinator.isContinuationOverlapValid(texts: texts, isBookScreen: true, bookReaderVisible: false))
+
+        let emptyShownCoordinator = DisplayCoordinator()
+        emptyShownCoordinator.observeContinuationShownTexts([], overlayShown: false, panelAutoShown: false)
+        XCTAssertFalse(emptyShownCoordinator.isContinuationOverlapValid(texts: texts, isBookScreen: true, bookReaderVisible: true))
+    }
+
+    /// docs/display-core-inventory.md §13.5: §3.2 #2's growth-hold branch
+    /// (main.swift:3535-3539) — requires `autoReadOverlayShown ||
+    /// readingPanelAutoShown`, is suppressed only when the screen is a book
+    /// screen with no visible reader, and then needs jaccard >= 0.75 OR
+    /// containment >= 0.8 against the shown texts. Drives both thresholds'
+    /// boundaries independently (one held below bar while the other
+    /// crosses it), matching the inline `||`.
+    func testContinuationOverlapValidMatchesGrowthHoldThresholds() {
+        let coordinator = DisplayCoordinator()
+        let shown: Set<String> = ["a", "b", "c", "d"]
+        coordinator.observeContinuationShownTexts(shown, overlayShown: true, panelAutoShown: false)
+
+        func inlineValid(_ texts: Set<String>) -> Bool {
+            AppDelegate.jaccard(texts, shown) >= 0.75 || AppDelegate.containment(shown, in: texts) >= 0.8
+        }
+
+        // jaccard 3/4 = 0.75 (at bar), containment 3/4 = 0.75 (below bar) -> valid via jaccard.
+        let atJaccardBar: Set<String> = ["a", "b", "c"]
+        // jaccard 4/6 ~= 0.667 (below bar), containment 4/4 = 1.0 (above bar) -> valid via containment.
+        let aboveContainmentBar: Set<String> = ["a", "b", "c", "d", "x1", "x2"]
+        // jaccard 2/5 = 0.4, containment 2/4 = 0.5 -> both below bar -> invalid.
+        let belowBoth: Set<String> = ["a", "b", "x1", "x2", "x3"]
+        for texts in [atJaccardBar, aboveContainmentBar, belowBoth] {
+            XCTAssertEqual(
+                coordinator.isContinuationOverlapValid(texts: texts, isBookScreen: false, bookReaderVisible: false),
+                inlineValid(texts),
+                "texts \(texts)"
+            )
+        }
+        XCTAssertTrue(coordinator.isContinuationOverlapValid(texts: atJaccardBar, isBookScreen: false, bookReaderVisible: false))
+        XCTAssertTrue(coordinator.isContinuationOverlapValid(texts: aboveContainmentBar, isBookScreen: false, bookReaderVisible: false))
+        XCTAssertFalse(coordinator.isContinuationOverlapValid(texts: belowBoth, isBookScreen: false, bookReaderVisible: false))
+    }
+
+    /// Growth hold's own gates: neither flag set -> invalid regardless of
+    /// overlap; a book screen with no visible reader suppresses it even
+    /// when a flag is set and the overlap would otherwise clear the bar
+    /// (main.swift:3535-3537's `!(isBookScreen && !bookReaderVisible)`).
+    func testContinuationOverlapGrowthHoldRequiresFlagAndSuppressesForUnseenBook() {
+        let coordinator = DisplayCoordinator()
+        let shown: Set<String> = ["a", "b", "c", "d"]
+        coordinator.observeContinuationShownTexts(shown, overlayShown: false, panelAutoShown: false)
+        XCTAssertFalse(coordinator.isContinuationOverlapValid(texts: shown, isBookScreen: false, bookReaderVisible: false))
+
+        let panelCoordinator = DisplayCoordinator()
+        panelCoordinator.observeContinuationShownTexts(shown, overlayShown: false, panelAutoShown: true)
+        XCTAssertTrue(panelCoordinator.isContinuationOverlapValid(texts: shown, isBookScreen: false, bookReaderVisible: false))
+
+        let unseenBookCoordinator = DisplayCoordinator()
+        unseenBookCoordinator.observeContinuationShownTexts(shown, overlayShown: true, panelAutoShown: false)
+        XCTAssertFalse(unseenBookCoordinator.isContinuationOverlapValid(texts: shown, isBookScreen: true, bookReaderVisible: false))
+        // Same flags/texts, reader visible -> book-hold branch can now apply
+        // too, and growth-hold's suppression no longer fires either way.
+        XCTAssertTrue(unseenBookCoordinator.isContinuationOverlapValid(texts: shown, isBookScreen: true, bookReaderVisible: true))
+    }
 }

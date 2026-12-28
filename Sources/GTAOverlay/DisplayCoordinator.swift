@@ -54,6 +54,9 @@ final class DisplayCoordinator {
     private var observedScreenKind: ScreenKind = .none
     private var validationTimestamp: Date?
     private var validationSignature: [UInt8] = []
+    private var continuationShownTexts: Set<String> = []
+    private var continuationOverlayShown = false
+    private var continuationPanelAutoShown = false
 
     func state(for slot: DisplaySlot) -> DisplaySlotState {
         slots[slot] ?? DisplaySlotState()
@@ -196,6 +199,56 @@ final class DisplayCoordinator {
         guard now.timeIntervalSince(validated) > ttl else { return true }
         guard CaptureSource.signatureChanged(currentSignature, validationSignature) else { return true }
         return isBusy
+    }
+
+    /// §13's fourth read-state migration: §3.2 #2 / `.continuationOverlap`'s
+    /// state. Re-reading the two branches directly (main.swift:3518-3521,
+    /// 3535-3539), rather than trusting §13.1's own table, found the actual
+    /// stored-state inputs are `autoReadShownTexts` (main.swift:429),
+    /// `autoReadOverlayShown` (main.swift:1249) and `readingPanelAutoShown`
+    /// (main.swift:1252) — not `lastAutoReadFingerprint`/
+    /// `pendingAutoReadTexts` as §13.1's table claimed. Neither of those two
+    /// is read by either `if`; both are written only afterward, inside the
+    /// branch bodies, as a side-effecting stamp once the branch has already
+    /// decided "still valid" — they feed a separate dedup gate further down
+    /// `maybeAutoRead` (main.swift:3633/3649, `fingerprintMatches`), not
+    /// this judgment. The remaining input, `bookReader?.isVisible`, is the
+    /// window's own externally-owned property (the same shape as
+    /// validationTTL's `CaptureSource.signatureChanged`), so it is taken as
+    /// a parameter on `isContinuationOverlapValid` below rather than
+    /// mirrored — the coordinator holds no `BookReaderWindow` reference.
+    func observeContinuationShownTexts(_ texts: Set<String>, overlayShown: Bool, panelAutoShown: Bool) {
+        continuationShownTexts = texts
+        continuationOverlayShown = overlayShown
+        continuationPanelAutoShown = panelAutoShown
+    }
+
+    /// Independent calculation of §3.2 #2, equivalent to the two `if`
+    /// conditions at main.swift:3518-3521 (book hold) and 3535-3539 (growth
+    /// hold) — either one being satisfied means `maybeAutoRead` treats the
+    /// current screen as a continuation of what is already shown, not a new
+    /// screen to rebuild. Calls `AppDelegate.jaccard`/`AppDelegate.containment`
+    /// directly (both non-private, same module) rather than transcribing
+    /// them, so — like validationTTL's signature comparison — this half of
+    /// the equivalence is exact rather than a matched copy; only the
+    /// threshold literals (0.15/0.75/0.8, main.swift:3521,3538-3539) and the
+    /// branch structure around them were read off main.swift and reproduced
+    /// here by hand. Has no per-`DisplaySlot` dimension, matching
+    /// `isValidationTTLValid` — `autoReadShownTexts`/`autoReadOverlayShown`/
+    /// `readingPanelAutoShown` are each a single value shared across every
+    /// reading-content kind in main.swift, not one per kind.
+    func isContinuationOverlapValid(texts: Set<String>, isBookScreen: Bool, bookReaderVisible: Bool) -> Bool {
+        if isBookScreen, bookReaderVisible, !continuationShownTexts.isEmpty,
+           AppDelegate.jaccard(texts, continuationShownTexts) >= 0.15 {
+            return true
+        }
+        if (continuationOverlayShown || continuationPanelAutoShown)
+            && !(isBookScreen && !bookReaderVisible),
+           AppDelegate.jaccard(texts, continuationShownTexts) >= 0.75
+            || AppDelegate.containment(continuationShownTexts, in: texts) >= 0.8 {
+            return true
+        }
+        return false
     }
 }
 

@@ -1331,3 +1331,96 @@ main.swiftの3箇所を小さなpublic関数（例:
 3. (1)(2)の後も`existing`側（`lastReadingValidationAt`自体や分岐・`clearReadingDisplay`呼び出し）は変更しない。
 
 **未確認事項**: 実アプリでの実画面確認は未実施（起動禁止のため）。上記の配線案(1)(2)はコード上の計画であり、main.swiftへ実際に適用・実行してのデータ突き合わせは未実施。これで§3.2の5判定のうち4判定（screenKindDebounce/boundsDrift/validationTTL、および見送りと記録済みの#5の脚注分含む）の読み取り状態移行が済み、残るは`fingerprintMissCount`（依存6、最大）と`continuationOverlap`（依存4）の2判定——次回以降の課題として残す。
+
+### 13.5 前提条件(1)の第四歩: continuationOverlapの読み取り状態の移行（2026-12-28（月）19:05再開）
+
+§13.1の表で残っていた`continuationOverlap`（§3.2 #2）を移した。
+
+**(1) 読む状態の棚卸し（再点検・file:line、鵜呑みにせず数え直し）**: `ReadingValidityJudgment.continuationOverlap`
+（DisplayCoordinator.swift:216、コメントで既に「`maybeAutoRead`自身のjaccard/containmentによる継続判定」と明記済み）の
+実体は`maybeAutoRead`内の2つの独立した`if`——book_hold（main.swift:3518-3521）とgrowth_hold（main.swift:3535-3539）。
+呼び出し箇所（ログ出力箇所）は`grep`で数え直すと**2箇所のみ**（main.swift:3522, 3540）——§13.1時点の記載「依存4」は
+呼び出し箇所数ではなく読む状態の個数のつもりだったが、その中身を今回実コードで数え直した結果、§13.1の表の記載自体が
+誤っていたことが判明した:
+
+| §13.1表の記載 | 実際に読まれているか | 判明した実態 |
+|---|---|---|
+| `autoReadShownTexts`（main.swift:429） | 読む（book_hold/growth_hold両方、main.swift:3521,3538-3539） | 正しい |
+| `lastAutoReadFingerprint`（main.swift:1244） | **読まない** | 両ブランチとも`self.lastAutoReadFingerprint = fingerprint`という**書き込み**のみ（main.swift:3526,3544、ブランチが「継続」と判定した後の副作用スタンプ）。実際に読まれるのは同じ`maybeAutoRead`内だがこの2ブランチより後方、別の重複排除ゲート（main.swift:3633,3649、`fingerprintMatches`）——§1.2の表が「`lastAutoReadFingerprint`の読み手は`maybeAutoRead`自身の重複排除ゲート専用」と書いていた記述の方が正確で、continuationOverlapの依存ではなかった |
+| `pendingAutoReadTexts` | **読まない** | `self.pendingAutoReadTexts = texts`という書き込みのみ（main.swift:3650、この2ブランチの**外側**、重複排除ゲートを通過した後の経路）。continuationOverlapの条件式のどこにも出現しない |
+| jaccard 0.15/0.75・containment 0.8の3閾値 | 読む（リテラル） | 正しい（§13.1/13.3/13.4同様、個数には数えない） |
+
+実際に読まれている状態は上記表で「読む」と確定した`autoReadShownTexts`に加え、表に載っていなかった以下の2つ:
+
+| 状態 | file:line | 読まれる箇所 |
+|---|---|---|
+| `autoReadOverlayShown` | main.swift:1249宣言 | growth_hold（main.swift:3535）のみ |
+| `readingPanelAutoShown` | main.swift:1252宣言 | growth_hold（main.swift:3535）のみ |
+| `bookReader?.isVisible` | main.swift:423宣言（`BookReaderWindow?`、外部所有のプロパティ） | book_hold（3519）・growth_hold（3536-3537）両方 |
+
+よって実際の依存状態は**4個**（`autoReadShownTexts`／`autoReadOverlayShown`／`readingPanelAutoShown`／`bookReader?.isVisible`）——
+たまたま§13.1の「4」という個数自体は合っていたが、中身（`lastAutoReadFingerprint`/`pendingAutoReadTexts`の2つ）は誤りで、
+正しい4個とは1個（`autoReadShownTexts`）しか重なっていない。`texts`（現在スキャンのreading text集合、main.swift:3509）と
+`Self.isBookScreen(blocks)`は毎回のスキャン結果から計算される候補側の値であり、保持された状態ではないため依存に数えない
+（§13.3のboundsDriftで`candidate: CGRect`を引数化したのと同じ切り分け）。
+
+**実装**（`DisplayCoordinator.swift`のみ）: 新規フィールド`continuationShownTexts: Set<String>`・
+`continuationOverlayShown: Bool`・`continuationPanelAutoShown: Bool`（§6.4の`DisplaySlotState`は使わなかった——
+validationTTLと同じ理由で、この3つの実体はcontentKind別ではなくAppDelegate全体で共有の単一値のため）。新規
+`observeContinuationShownTexts(_:overlayShown:panelAutoShown:)`が3つをまとめてミラーする。新規
+`isContinuationOverlapValid(texts:isBookScreen:bookReaderVisible:)`がbook_hold/growth_hold両方の条件式を再現し、
+どちらかが成立すれば`true`を返す。`bookReader?.isVisible`はミラーせず引数で受け取る——coordinatorは
+`BookReaderWindow`への参照を持たないため（validationTTLが`CaptureSource.signatureChanged`を直接呼んだのとは違い、
+こちらは呼び出し元がその場で読んだブール値を渡すしかない形）。jaccard/containmentの集合演算部分は`AppDelegate.jaccard`/
+`AppDelegate.containment`（main.swift:929,934、`private`ではなく同一モジュールから呼べる）を直接呼んでおり、
+validationTTLの`CaptureSource.signatureChanged`と同じく転記ではなく正確な等価性を持つ。`isContinuationOverlapValid`は
+`DisplaySlot`引数を取らない——validationTTLと同じ理由（3状態がcontentKind別ではなく単一共有値のため）。main.swift・
+CaptureSource.swift・辞書系は無改変。
+
+**等価性の境界テスト**（`DisplayCoordinatorTests.swift`、5件追加）:
+`testContinuationOverlapValidMatchesBookHoldJaccardBoundary`がbook_holdのjaccard 0.15バーを挟む2点
+（1/7≈0.1429は未満・1/6≈0.1667は以上、整数集合では0.15ちょうどは作れないため挟み撃ちで代替、コード内コメントに明記）を
+`AppDelegate.jaccard`を直接呼ぶ`inlineValid`と突き合わせ。`testContinuationOverlapBookHoldRequiresEveryGate`が
+book_holdの4ゲート（isBookScreen・bookReaderVisible・非空shown・jaccard）のうちどれか1つが欠けるとjaccard自体が
+1.0でも無効になることを確認。`testContinuationOverlapValidMatchesGrowthHoldThresholds`がgrowth_holdのjaccard 0.75
+バーちょうど（3/4）・containment 0.8バー超え（4/4、jaccardは4/6≈0.667で単独では未達）・両方未達の3点を
+`inlineValid`と突き合わせ。`testContinuationOverlapGrowthHoldRequiresFlagAndSuppressesForUnseenBook`が
+`autoReadOverlayShown || readingPanelAutoShown`のどちらも立っていなければ無効になること、book画面で
+readerが見えていない場合に抑制されること（抑制条件`!(isBookScreen && !bookReaderVisible)`の境界）を確認。
+swift build／swift test: 216実行・19 skip・0失敗（#4時点の210から+6、新規5件＋testIsStillValidEchoesVerdictForEveryJudgment
+が参照するジャッジメント列挙に変更は無いため既存テストへの影響なし）。
+
+**等価性保証の程度（正直な注記）**: jaccard/containmentの集合演算部分（`AppDelegate.jaccard`/`AppDelegate.containment`
+呼び出し）は実関数を直接呼んでいるため転記ではなく正確な等価性。一方、2つの`if`の条件構造自体（どのゲートとどの閾値を
+どう`&&`/`||`で組み合わせるか、既に読む状態の表で確定した`autoReadShownTexts`/`autoReadOverlayShown`/
+`readingPanelAutoShown`/`bookReader?.isVisible`の4つをどう配線するか）は main.swiftの該当2つの`if`文を読んで
+`isContinuationOverlapValid`として再実装したものであり、§13.3/13.4と同種の「転記式との一致」という限界を持つ——
+対象コードは複数行にまたがる2つの`if`文（コメント含め8行×2）で、validationTTLの単一`if`文より長いため、この種の
+転記リスクはこれまでの4判定の中で最も高い（境界テストは4ゲート×2ブランチの組み合わせを個別に確認しているが、
+2つの`if`全体を実行して突き合わせる手段がない制約自体はこれまでと同じ）。
+
+**main.swiftへの配線に必要な最小差分案**（今回は実施せず、案のみ記録。main.swiftは正確さ担当の編集権のため）:
+1. `autoReadShownTexts`への5箇所の代入（main.swift:3897, 6043, 6243, 6301, 6316）それぞれの直後に
+   `displayCoordinator.observeContinuationShownTexts(autoReadShownTexts, overlayShown: autoReadOverlayShown,
+   panelAutoShown: readingPanelAutoShown)`を追加——他の2フィールドも同時に変わり得るため3つまとめて毎回渡す形。
+   `autoReadOverlayShown`への4箇所（main.swift:3858, 4822, 6299, 6315）・`readingPanelAutoShown`への6箇所
+   （main.swift:1529, 2044, 3855, 4816, 6300, 6313）の代入直後にも同じ呼び出しを追加——これでscreenKindDebounce
+   （1箇所）・boundsDrift（3箇所）・validationTTL（11箇所）よりさらに多い、計15箇所の書き込み側配線が必要になる
+   （3つのうちどれが変わっても3つまとめて渡すため、書き込み箇所の単純な合計=15）。
+2. book_hold（main.swift:3518-3521）の条件式を`displayCoordinator.isContinuationOverlapValid(texts: texts,
+   isBookScreen: Self.isBookScreen(blocks), bookReaderVisible: self.bookReader?.isVisible ?? false)`に、
+   growth_hold（main.swift:3535-3539）も同じ呼び出しに差し替え——2つの`if`が同じ関数呼び出しに統合されるため、
+   呼び出し側では「book_holdとして真になったか、growth_holdとして真になったか」の区別が失われる。現状のログ
+   （`slot: "auto_read_book_hold"` / `"auto_read_growth_hold"`、main.swift:3523,3541）が区別を使っているなら、
+   配線後も区別を残すには`isContinuationOverlapValid`を2つの小さい関数（`isBookHoldValid`/`isGrowthHoldValid`）に
+   分けるか、呼び出し側に「どちらのブランチで真になったか」を返す形に変える必要がある——今回は未実施、次回配線時の
+   検討事項として記録。
+3. (1)(2)の後も`existing`側（2つの`if`自体・後続の`lastAutoReadFingerprint`/`lastReadingValidationAt`代入）は変更しない。
+
+**未確認事項**: 実アプリでの実画面確認は未実施（起動禁止のため）。上記の配線案(1)(2)はコード上の計画であり、
+main.swiftへ実際に適用・実行してのデータ突き合わせは未実施。境界テストは`AppDelegate.jaccard`/`AppDelegate.containment`
+という実関数を直接呼んでいる点はvalidationTTLと同じ強い保証だが、2つの`if`文の条件構造自体は転記式との一致に留まる
+（上記「等価性保証の程度」参照）。これで§3.2の5判定のうち5判定全て（screenKindDebounce/boundsDrift/validationTTL/
+continuationOverlap、および見送り済みの#5の脚注分）の読み取り状態移行が完了——残るのは`fingerprintMissCount`
+（依存6、最大、§13.1表のまま未着手）の1判定のみ。前提条件(1)全体の完了にはこれも必要。配線（前提条件(2)）・
+実アプリでの突き合わせ（前提条件(3)）はいずれも未着手のまま。
