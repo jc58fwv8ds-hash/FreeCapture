@@ -99,6 +99,47 @@ final class DisplayCoordinator {
             return nil
         }
     }
+
+    /// §13's second read-state migration: §3.2 #3 / `.boundsDrift`'s two
+    /// inputs, `menuShownBounds` (main.swift:5930, feeds
+    /// `.readingContent(.menuCover)`) and `phoneShownBounds`
+    /// (main.swift:5920, feeds `.readingContent(.phonePlates)`), mirrored
+    /// into the slot's own `bounds` field — already in `DisplaySlotState`
+    /// (§6.4) but unassigned until now, so no new storage was added.
+    /// main.swift keeps its own dictionaries and is not wired to call this
+    /// yet (docs §13.2's wiring-plan note).
+    func observeShownBounds(_ bounds: [String: CGRect], for slot: DisplaySlot) {
+        var next = state(for: slot)
+        next.bounds = bounds
+        slots[slot] = next
+    }
+
+    /// Independent calculation of §3.2 #3, equivalent to the three inline
+    /// `abs(...) > tolerance` checks at main.swift:3567-3569 (menu_bounds),
+    /// 6075-6077 (phone_bounds) and 6102-6103 (phone_bounds_known_overlap).
+    /// All three share one shape per block (`guard let shown = dict[key]
+    /// else { not drifted }`, then OR together one or more `abs(...) >
+    /// tolerance` checks) but not one threshold set: menu_bounds and
+    /// phone_bounds also bound width drift at 0.02 on top of 0.012 center
+    /// drift; phone_bounds_known_overlap only bounds center drift, at
+    /// 0.03, and passes `widthTolerance: nil`. Returns `nil` for slots
+    /// this judgment is never applied to. A `key` missing from a
+    /// populated (or empty) dictionary is "not drifted," matching the
+    /// inline guard, so that case returns `true`, not `nil` — `nil` is
+    /// reserved for "this judgment does not apply to this slot."
+    func isBoundsDriftValid(for slot: DisplaySlot, key: String, candidate: CGRect,
+                             centerTolerance: CGFloat, widthTolerance: CGFloat?) -> Bool? {
+        switch slot {
+        case .readingContent(.menuCover), .readingContent(.phonePlates):
+            guard let shown = state(for: slot).bounds[key] else { return true }
+            let drifted = abs(shown.midX - candidate.midX) > centerTolerance
+                || abs(shown.midY - candidate.midY) > centerTolerance
+                || (widthTolerance.map { abs(shown.width - candidate.width) > $0 } ?? false)
+            return !drifted
+        default:
+            return nil
+        }
+    }
 }
 
 /// Phase 2, slice 7 (docs/display-core-inventory.md §8, §6.6): names the

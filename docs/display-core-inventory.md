@@ -1211,3 +1211,86 @@ DisplayCoordinator.swift:30-37）へ実際に移し替える、スライス3〜5
 `coordinator`が実データ上でも一致するかはまだ確認していない。残り4判定
 （fingerprintMissCount/continuationOverlap/boundsDrift/validationTTL）の移行は
 今回の範囲外（依存状態がより大きいため次回以降の課題として残す）。
+
+### 13.3 前提条件(1)の第二歩: boundsDriftの読み取り状態の移行（2026-12-28（月）続き）
+
+§13.1の表で次に依存状態が小さかった`boundsDrift`（§3.2 #3）を移した。まず
+呼び出し箇所を棚卸しし直すと、§13.1の表（2個・辞書2本）は呼び出し箇所の数を
+数えていなかったことが判明した——実際は**3箇所**で、うち2箇所は閾値が同じだが
+1箇所だけ違う:
+
+| 呼び出し箇所 | file:line | 読む辞書 | 閾値 |
+|---|---|---|---|
+| menu_bounds | main.swift:3561-3570（`drifted`算出は3567-3569） | `menuShownBounds`（main.swift:5945宣言） | center 0.012×2・width 0.02 |
+| phone_bounds | main.swift:6063-6072（`drifted`算出は6075-6077） | `phoneShownBounds`（main.swift:5935宣言） | center 0.012×2・width 0.02 |
+| phone_bounds_known_overlap | main.swift:6096-6105（`drifted`算出は6102-6103） | `phoneShownBounds`（同上） | center 0.03×2のみ（width不問） |
+
+（§13.1時点の「main.swift:5920,5930」は旧HEADでの行番号——直後のコミットで
+main.swiftの行がずれており、宣言行は現在5935/5945。中身ではなく参照先は
+不変。）どの呼び出しも形は同じ：`guard let shown = dict[key] else { 未ドリフト
+(false) }`のあと、`abs(shown.midX/midY/width - candidate.midX/midY/width) >
+閾値`をORで束ねる。キー導出（`matchMemoryKey`/`phoneMemoryKey`、platedKeysへの
+あいまい一致）は呼び出し側の責務として残し、今回移したのは「キーを引いた後の
+しきい値比較そのもの」だけ——#5で`ScreenKindTracker.stable`の比較を移した
+のと同じ切り分け方。
+
+**実装**（`DisplayCoordinator.swift`のみ）: 新規`observeShownBounds(_:for:)`が
+`DisplaySlotState.bounds`（§6.4で既にスキーマにあったが#5同様まだ誰も
+代入していなかったフィールド）へ`.readingContent(.menuCover)`／
+`.readingContent(.phonePlates)`それぞれの辞書をミラーする。新規
+`isBoundsDriftValid(for:key:candidate:centerTolerance:widthTolerance:)`が
+上記3箇所共通の形（キー欠落は未ドリフト=true、center/width比較をOR）を
+`centerTolerance`/`widthTolerance`（`nil`でwidth不問）を引数化して再現し、
+`.menuCover`/`.phonePlates`以外のスロットには`nil`を返す（#5の
+`isScreenKindValid`と同じ「適用対象外はnil」規約）。新規の辞書フィールドは
+追加していない——既存の`DisplaySlotState.bounds`を使っただけ。main.swift・
+CaptureSource.swift・辞書系は無改変。
+
+**等価性の境界テスト**（`DisplayCoordinatorTests.swift`、4件追加）:
+`testBoundsDriftValidMatchesInlineCenterAndWidthCheck`が menu_bounds/
+phone_bounds共通の閾値（center 0.012、width 0.02）をmenuCover/phonePlates
+両スロットで、`testBoundsDriftValidMatchesInlineCenterOnlyCheck`が
+phone_bounds_known_overlapの閾値（center 0.03、width不問）を検証。どちらも
+しきい値ちょうど（`> ` であって `>= ` でない境界）・1ピクセル超過・
+width単独ドリフトの各境界を、main.swiftの該当3箇所から書き写した式
+（`inlineValid`ローカル関数、本テストファイル内）と突き合わせる。
+`testBoundsDriftValidIsNilForSlotsThatDoNotUseIt`が適用対象外5スロット全てで
+`nil`を確認。swift build／swift test: 200実行・19 skip・0失敗（#5時点の
+196から+4、全て今回追加分）。
+
+**等価性保証の限界（正直な注記）**: #5の境界テストは実際に使われている
+`ScreenKindTracker`インスタンスを駆動して比較したが、boundsDriftの3箇所の
+算出式はmain.swiftのprivateなクロージャ内にあり、抽出も呼び出しもできない
+（main.swift無改変の制約のため）。したがって今回のテストはmain.swiftの
+コードを実行して比較したのではなく、**その式を書き写した`inlineValid`と
+突き合わせている**——転記ミスがあれば転記ミスごと「一致」してしまう弱い
+保証である。閾値（0.012/0.012/0.02、0.03/0.03）と演算子（`abs(...) >`、
+`||`で連結）は本セッションで直接file:lineを読んで確認した値そのままであり、
+各クロージャは1行のOR式のみで分岐や副作用を含まない単純さから、転記誤りの
+リスクは#5よりは高いが低いと判断して実装した。より強い保証を得る方法は、
+main.swiftの3箇所を小さなpublic関数（例:
+`static func boundsDrifted(shown:candidate:centerTolerance:widthTolerance:)
+-> Bool`）へ抽出してテストから直接呼ぶことだが、それはmain.swift編集を
+伴うため今回のスコープ外（他担当の編集権）。
+
+**main.swiftへの配線に必要な最小差分案**（今回は実施せず、案のみ記録）:
+1. `menuShownBounds`/`phoneShownBounds`への書き込み箇所（addendum 3/10/65の
+   各setter）の直後に、`displayCoordinator.observeShownBounds(menuShownBounds,
+   for: .readingContent(.menuCover))`／`observeShownBounds(phoneShownBounds,
+   for: .readingContent(.phonePlates))`を追加——辞書が更新されるたび
+   ミラーする必要があるため、#5の「1箇所に1行」より書き込み側の箇所数は
+   多くなる（menuShownBoundsへの代入箇所・phoneShownBoundsへの代入箇所を
+   今回は数え上げていない。これも次回棚卸しが要る）。
+2. 3箇所の`let drifted = ...`算出を
+   `!(displayCoordinator.isBoundsDriftValid(for: <slot>, key: <same key>,
+   candidate: block.bounds, centerTolerance: <0.012 or 0.03>, widthTolerance:
+   <0.02 or nil>) ?? true)`相当に差し替え、ログの`coordinator:`引数もそこから
+   取る値に変える——ここで初めて`existing`と`coordinator`が独立した値になる。
+3. (1)(2)の後も`existing`側の分岐・辞書そのものは変更しない。
+
+**未確認事項**: 実アプリでの実画面確認は未実施（起動禁止のため）。上記の
+転記方式の境界テストがmain.swiftの実コードと食い違わないことはコードの
+目視比較のみで確認しており、実アプリの実データでの突き合わせは未実施。
+書き込み側（辞書への代入箇所数）の棚卸しは次回へ持ち越し。残り3判定
+（fingerprintMissCount/continuationOverlap/validationTTL）の移行は今回の
+範囲外。

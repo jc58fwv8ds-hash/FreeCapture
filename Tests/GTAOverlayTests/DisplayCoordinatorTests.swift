@@ -94,4 +94,92 @@ final class DisplayCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.isScreenKindValid(for: .readingContent(.messageCard)))
         XCTAssertNil(coordinator.isScreenKindValid(for: .readingContent(.gameplayChips)))
     }
+
+    /// docs/display-core-inventory.md §13.3: §3.2 #3 (`boundsDrift`)'s
+    /// widened variant — menu_bounds (main.swift:3567-3569) and
+    /// phone_bounds (main.swift:6075-6077) both bound center drift at
+    /// 0.012 and width drift at 0.02. Exercises both the menuCover and
+    /// phonePlates slots, since both call sites share this exact formula.
+    func testBoundsDriftValidMatchesInlineCenterAndWidthCheck() {
+        for slot: DisplaySlot in [.readingContent(.menuCover), .readingContent(.phonePlates)] {
+            let coordinator = DisplayCoordinator()
+            let shown = CGRect(x: 0.5, y: 0.5, width: 0.2, height: 0.05)
+            coordinator.observeShownBounds(["k": shown], for: slot)
+
+            func inlineValid(_ candidate: CGRect) -> Bool {
+                !(abs(shown.midX - candidate.midX) > 0.012
+                    || abs(shown.midY - candidate.midY) > 0.012
+                    || abs(shown.width - candidate.width) > 0.02)
+            }
+
+            let cases: [CGRect] = [
+                shown,                                                    // identical: valid
+                shown.offsetBy(dx: 0.012, dy: 0),                         // exactly at bar: valid (>, not >=)
+                shown.offsetBy(dx: 0.0121, dy: 0),                        // just past: drifted
+                shown.offsetBy(dx: 0, dy: 0.0121),                        // y just past: drifted
+                CGRect(x: shown.minX, y: shown.minY, width: 0.22, height: shown.height), // width at bar: valid
+                CGRect(x: shown.minX, y: shown.minY, width: 0.2201, height: shown.height), // width past: drifted
+            ]
+            for candidate in cases {
+                XCTAssertEqual(
+                    coordinator.isBoundsDriftValid(for: slot, key: "k", candidate: candidate,
+                                                    centerTolerance: 0.012, widthTolerance: 0.02),
+                    inlineValid(candidate),
+                    "slot \(slot), candidate \(candidate)"
+                )
+            }
+
+            // A key absent from a populated dictionary is "not drifted"
+            // (the inline guard-let-else returns false == not drifted),
+            // not unknown.
+            XCTAssertEqual(
+                coordinator.isBoundsDriftValid(for: slot, key: "missing",
+                                                candidate: shown.offsetBy(dx: 1, dy: 1),
+                                                centerTolerance: 0.012, widthTolerance: 0.02),
+                true
+            )
+        }
+    }
+
+    /// docs/display-core-inventory.md §13.3: §3.2 #3's narrower variant —
+    /// phone_bounds_known_overlap (main.swift:6102-6103) only bounds
+    /// center drift, at 0.03, and never checks width.
+    func testBoundsDriftValidMatchesInlineCenterOnlyCheck() {
+        let coordinator = DisplayCoordinator()
+        let shown = CGRect(x: 0.5, y: 0.5, width: 0.2, height: 0.05)
+        coordinator.observeShownBounds(["k": shown], for: .readingContent(.phonePlates))
+
+        func inlineValid(_ candidate: CGRect) -> Bool {
+            !(abs(shown.midX - candidate.midX) > 0.03 || abs(shown.midY - candidate.midY) > 0.03)
+        }
+
+        let cases: [CGRect] = [
+            shown,
+            shown.offsetBy(dx: 0.03, dy: 0),                           // exactly at bar: valid
+            shown.offsetBy(dx: 0.0301, dy: 0),                         // just past: drifted
+            CGRect(x: shown.minX, y: shown.minY, width: 5, height: shown.height), // huge width change: still valid (not checked)
+        ]
+        for candidate in cases {
+            XCTAssertEqual(
+                coordinator.isBoundsDriftValid(for: .readingContent(.phonePlates), key: "k",
+                                                candidate: candidate,
+                                                centerTolerance: 0.03, widthTolerance: nil),
+                inlineValid(candidate),
+                "candidate \(candidate)"
+            )
+        }
+    }
+
+    func testBoundsDriftValidIsNilForSlotsThatDoNotUseIt() {
+        let coordinator = DisplayCoordinator()
+        coordinator.observeShownBounds(["k": CGRect(x: 0, y: 0, width: 1, height: 1)],
+                                        for: .readingContent(.menuCover))
+        let candidate = CGRect(x: 10, y: 10, width: 1, height: 1)
+
+        for slot: DisplaySlot in [.subtitle, .instructionChip, .readingContent(.book),
+                                   .readingContent(.messageCard), .readingContent(.gameplayChips)] {
+            XCTAssertNil(coordinator.isBoundsDriftValid(for: slot, key: "k", candidate: candidate,
+                                                         centerTolerance: 0.012, widthTolerance: 0.02))
+        }
+    }
 }
