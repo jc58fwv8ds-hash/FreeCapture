@@ -1411,4 +1411,23 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(ReadingOverlayWindow.chipRectsForObstacles().isEmpty,
                        "the identical show() call succeeds once unsuppressed, confirming the prior assertion tested suppression and not an unrelated setup gap")
     }
+
+    /// §9.1 diagnostic (display-lane audit, flapping-hypothesis
+    /// candidate e, d7019c5): `elapsedOrUnset` is the shared helper
+    /// behind the new auto_read_deferred_by_prompt/instruction_skipped_*/
+    /// instruction_lane_cleared diagnostic fields on lastSystemScreenAt/
+    /// lastPhoneScreenAt. Its only two boundaries are the never-set
+    /// sentinel (.distantPast) and an actually-elapsed stamp; a sign
+    /// error or an off-by-the-sentinel bug in either would silently
+    /// mislabel every one of those log fields.
+    func testElapsedOrUnset() {
+        let now = Date()
+        XCTAssertEqual(AppDelegate.elapsedOrUnset(.distantPast, now: now), -1,
+                       "never-set stamp must read as -1, not a huge positive elapsed")
+        XCTAssertEqual(AppDelegate.elapsedOrUnset(now, now: now), 0,
+                       "a stamp equal to now elapses to exactly 0")
+        let fiveAgo = now.addingTimeInterval(-5)
+        XCTAssertEqual(AppDelegate.elapsedOrUnset(fiveAgo, now: now), 5, accuracy: 0.001,
+                       "a stamp 5s in the past elapses to 5, not -5 or 0")
+    }
 }

@@ -3366,7 +3366,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // the map's tooltip card was never read on 2026-12-02 (Wed) while
         // RECENTER / 2D VIEW kept promptSeenAt fresh. Menu screens are the
         // reading path's own territory; the deferral is for gameplay only.
-        if Date().timeIntervalSince(promptSeenAt) < 3, !menuScreenActive { return }
+        if Date().timeIntervalSince(promptSeenAt) < 3, !menuScreenActive {
+            // §9.1 diagnostic (display-lane audit, flapping-hypothesis
+            // candidate e, d7019c5): this early return is the only
+            // thing standing between this 2s tick (autoReadTimer) and
+            // the OCR pass below that refreshes lastSystemScreenAt/
+            // lastPhoneScreenAt (3697-3698 as of d7019c5) — while
+            // promptSeenAt keeps resetting, those two stamps can go
+            // stale without the code that would refresh them ever
+            // running. Logging their elapsed time here, alongside the
+            // return, lets a future log readthrough line this run of
+            // returns up against a stale-looking systemScreenRecent/
+            // phoneScreenRecent read at instruction_skipped_menu,
+            // instruction_skipped_phone or instruction_lane_cleared.
+            // Bounded at 1 record per autoReadTimer tick (0.5/s max,
+            // never tighter). No behavior change: the return itself
+            // is unchanged.
+            let now = Date()
+            logger.record("auto_read_deferred_by_prompt",
+                          fields: ["prompt_elapsed": now.timeIntervalSince(promptSeenAt),
+                                   "menu_active": menuScreenActive,
+                                   "system_elapsed": Self.elapsedOrUnset(lastSystemScreenAt, now: now),
+                                   "phone_elapsed": Self.elapsedOrUnset(lastPhoneScreenAt, now: now)])
+            return
+        }
         // Watchdog: a translation task that never finishes would wedge
         // autoReadBusy forever and freeze whatever chips are on screen.
         // Addendum 39: 25 s abandoned a 17-block Gemma book page after
@@ -4137,9 +4160,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // and the eventual instruction_cleared can't be told apart
                 // from a clear-then-redisplay flap. No behavior change.
                 if self.menuScreenActive || self.systemScreenRecent {
+                    // §9.1 diagnostic (display-lane audit, flapping-
+                    // hypothesis candidate e, d7019c5): system_elapsed/
+                    // phone_elapsed let a log readthrough see how
+                    // fresh the latch actually was at this gate read,
+                    // not just that it was still within the 5s window
+                    // — cross-reference against auto_read_deferred_by_
+                    // prompt. No behavior change.
+                    let now = Date()
                     self.logger.record("instruction_skipped_menu",
                                        fields: ["candidates": candidates.count,
                                                 "system": self.systemScreenRecent,
+                                                "system_elapsed": Self.elapsedOrUnset(self.lastSystemScreenAt, now: now),
+                                                "phone_elapsed": Self.elapsedOrUnset(self.lastPhoneScreenAt, now: now),
                                                 "chip_shown": self.instructionOverlayShown,
                                                 "miss_count": self.instructionMissCount])
                 }
@@ -4149,8 +4182,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // NEXT screen when the player navigated away
                 // (session C6C784D5).
                 if self.phoneScreenRecent {
+                    // §9.1 diagnostic (display-lane audit, flapping-
+                    // hypothesis candidate e, d7019c5): same elapsed
+                    // fields as instruction_skipped_menu, for the
+                    // phone-latch branch. No behavior change.
+                    let now = Date()
                     self.logger.record("instruction_skipped_phone",
                                        fields: ["candidates": candidates.count,
+                                                "system_elapsed": Self.elapsedOrUnset(self.lastSystemScreenAt, now: now),
+                                                "phone_elapsed": Self.elapsedOrUnset(self.lastPhoneScreenAt, now: now),
                                                 "chip_shown": self.instructionOverlayShown,
                                                 "miss_count": self.instructionMissCount])
                 }
@@ -4166,9 +4206,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // alone; corner prompts still chip.
                 let phoneNow = PhoneCues.isPhone(blocks)
                 if phoneNow, !self.phoneScreenRecent {
+                    let now = Date()
                     self.logger.record("instruction_skipped_phone",
                                        fields: ["candidates": candidates.count,
                                                 "current_frame": true,
+                                                "system_elapsed": Self.elapsedOrUnset(self.lastSystemScreenAt, now: now),
+                                                "phone_elapsed": Self.elapsedOrUnset(self.lastPhoneScreenAt, now: now),
                                                 "chip_shown": self.instructionOverlayShown,
                                                 "miss_count": self.instructionMissCount])
                 }
@@ -4213,9 +4256,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // behavior change: this never feeds a condition, only a log.
         let wasActive = instructionOverlayShown || !instructionTranslatingText.isEmpty
         if wasActive {
+            // §9.1 diagnostic (display-lane audit, flapping-hypothesis
+            // candidate e, d7019c5): menu_active/system_elapsed/
+            // phone_elapsed at the moment of the clear, so a log
+            // readthrough can tell which latch (if any) was actually
+            // fresh here versus stale-but-still-believed-recent. No
+            // behavior change.
+            let now = Date()
             logger.record("instruction_lane_cleared",
                           fields: ["reason": reason, "chip_shown": instructionOverlayShown,
-                                   "miss_count": instructionMissCount])
+                                   "miss_count": instructionMissCount,
+                                   "menu_active": menuScreenActive,
+                                   "system_elapsed": Self.elapsedOrUnset(lastSystemScreenAt, now: now),
+                                   "phone_elapsed": Self.elapsedOrUnset(lastPhoneScreenAt, now: now)])
         }
         if instructionOverlayShown {
             instructionOverlay?.orderOut(nil)
@@ -4550,6 +4603,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// last did, and let the chip suppression ride on that too.
     private var lastSystemScreenAt: Date = .distantPast
     private var systemScreenRecent: Bool { Date().timeIntervalSince(lastSystemScreenAt) < 5 }
+    /// §9.1 diagnostic (display-lane audit, flapping-hypothesis
+    /// candidate e, d7019c5): elapsed seconds since a recency stamp,
+    /// or -1 when it was never set (.distantPast). Shared by the
+    /// diagnostic fields on lastSystemScreenAt/lastPhoneScreenAt so a
+    /// log readthrough can tell "never updated" from "updated a long
+    /// time ago" at a glance. Pure and read-only — feeds no condition.
+    static func elapsedOrUnset(_ stamp: Date, now: Date) -> Double {
+        stamp == .distantPast ? -1 : now.timeIntervalSince(stamp)
+    }
     /// Addendum 23: the same memory for phone screens. The
     /// instruction scan kept translating the phone's own text and
     /// showing it as chips next to (and after) the phone plates —
