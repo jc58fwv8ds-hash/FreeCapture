@@ -1216,6 +1216,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var collectionStatus: NSTextField?
     private var collectionMode = false
     private var lastGarbageFrameLogAt: Date = .distantPast
+    // Previous ocr_frame's CPU sample, diffed against the current one to
+    // log a real per-frame CPU utilization (speed35). nil until the first
+    // frame has been sampled, so the first ocr_frame of a run logs
+    // cpu_utilization: nil rather than a bogus zero-width delta.
+    private var lastCPUSample: ProcessCPUSample?
     private var collectedLines = 0
     private var corpusHandle: FileHandle?
     /// The date stamp of the file corpusHandle writes to; a
@@ -1616,6 +1621,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         source.onResult = { [weak self] result, seconds in
             guard let self, self.inputGeneration == generation else { return }
             self.consecutiveOCRErrors = 0
+            let cpuSample = ProcessCPUSample.current()
+            let cpuUtilization = self.lastCPUSample.flatMap {
+                ProcessCPUSampler.utilization(from: $0, to: cpuSample)
+            }
+            self.lastCPUSample = cpuSample
             self.logger.record("ocr_frame", seconds: seconds,
                                fields: ["text": result.text, "confidence": result.confidence,
                                         "ocr_ms": result.ocrMilliseconds,
@@ -1623,6 +1633,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                         "frame_age_ms": result.frameAgeMilliseconds,
                                         "frame_width": result.videoSize.width,
                                         "frame_height": result.videoSize.height,
+                                        "cpu_utilization": cpuUtilization as Any,
                                         "boxes": result.lineBoxes.count >= 2
                                             ? result.lineBoxes.map { $0.map { ($0 * 1000).rounded() / 1000 } }
                                             : []])
