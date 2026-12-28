@@ -202,6 +202,26 @@ final class SubtitleChangeDetectorTests: XCTestCase {
         XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 250, accuracy: 0.001)
     }
 
+    // When a fast-path fold lands only a rough (not strict) match, the
+    // state resolvePendingFastPath() restores -- totalSightings = 1,
+    // candidate = the held text -- must not be inflated by the SAME
+    // frame being recounted on its way through the ordinary
+    // accumulation branch right below. If it were, two real frames
+    // (the held sighting plus this one) would read as three and
+    // confirm a block prematurely. Three genuinely separate rough
+    // sightings (t=1, 1.3, 1.6) must stay unconfirmed through the
+    // first two and only confirm on the third, exactly like the
+    // non-fast-path three-rough-sighting rule, with the latency
+    // anchor still the original t=1 fast-path sighting.
+    func testFastPathFoldDoesNotDoubleCountTowardThreeRoughSightingConfirm() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Bob: pineapple", at: 1, confidence: 0.5))
+        XCTAssertNil(detector.observe("Bob: pinemazle", at: 1.3, confidence: 0.5))
+        let emitted = detector.observe("Bob: pinedazzl", at: 1.6, confidence: 0.5)
+        XCTAssertNotNil(emitted)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 600, accuracy: 0.001)
+    }
+
     // Guards against candidateFirstSeenAt surviving past the group it
     // anchored: a second, unrelated block confirmed long after the first
     // must report its own first-sighting gap, not one inflated by the
