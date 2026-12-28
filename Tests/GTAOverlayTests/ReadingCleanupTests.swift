@@ -1479,4 +1479,24 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(AppDelegate.shouldRescueWholeChunkToPlamo(
             whole: true, resultEmpty: true, engine: .gemma, currentEngine: .gemma))
     }
+
+    /// Wiring boundary for retryFailed (translateReadingBlock, main.swift
+    /// ~5723): once retryFailed is threaded all the way down to
+    /// PlamoTranslator.translate's own `retry` parameter (so a remembered
+    /// per-line failure can actually be retried -- see
+    /// testShouldSkipRecentFailureBoundary), this outer gate is what keeps
+    /// a block that already translated fine from being resent just because
+    /// the caller asked for a retry. retryFailed must only ever bypass the
+    /// cache when the remembered result is empty; a non-empty cached
+    /// translation is always reused, retry or not.
+    func testShouldUseCachedReadingBlockBoundary() {
+        XCTAssertTrue(AppDelegate.shouldUseCachedReadingBlock(retryFailed: false, cachedIsEmpty: false),
+                      "no retry, cache has a value: use it")
+        XCTAssertTrue(AppDelegate.shouldUseCachedReadingBlock(retryFailed: false, cachedIsEmpty: true),
+                      "no retry, cache remembers an empty failure: still use it (no bypass requested)")
+        XCTAssertTrue(AppDelegate.shouldUseCachedReadingBlock(retryFailed: true, cachedIsEmpty: false),
+                      "retry requested, but the cached value is non-empty: never resend a block that already worked")
+        XCTAssertFalse(AppDelegate.shouldUseCachedReadingBlock(retryFailed: true, cachedIsEmpty: true),
+                       "retry requested against a remembered empty failure: bypass the cache and retranslate")
+    }
 }

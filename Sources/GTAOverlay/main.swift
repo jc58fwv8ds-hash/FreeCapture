@@ -5614,7 +5614,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func gatedTranslate(_ text: String, maxTokens: Int,
-                                priority: TranslationScheduler.Priority, whole: Bool = false) async -> String? {
+                                priority: TranslationScheduler.Priority, whole: Bool = false,
+                                retry: Bool = false) async -> String? {
         // Addendum 54: a whole book/poster chunk takes the Gemma
         // concurrency gate, not the single Plamo slot — see
         // ConcurrencyGate and gemmaBookGate's declaration. The rare
@@ -5639,13 +5640,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let waitMs = Int(Date().timeIntervalSince(waitStart) * 1000)
             defer { Task { await gemmaBookGate.release() } }
             logger.record("gemma_gate_wait", fields: ["ms": waitMs, "chars": text.count])
-            return try? await translator.translate(text, maxTokens: maxTokens, whole: true)
+            return try? await translator.translate(text, maxTokens: maxTokens, whole: true, retry: retry)
         }
         guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
             return nil
         }
         defer { translationScheduler.release() }
-        return try? await translator.translate(text, maxTokens: maxTokens)
+        return try? await translator.translate(text, maxTokens: maxTokens, retry: retry)
     }
 
     /// Addendum 55: a bare UI label (ZOOM, ROTATE, FLIP, PUT BACK, ...)
@@ -5707,6 +5708,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         whole && resultEmpty && engine == .gemma && currentEngine != .gemma
     }
 
+    /// Whether translateReadingBlock's outer ReadingTranslationCache check
+    /// (note 0119: same source, same translation) should hand back the
+    /// cached value as-is instead of falling through to retranslate.
+    /// `retryFailed` (main.swift's caller-facing retry flag, now threaded
+    /// down to PlamoTranslator.translate's own `retry` parameter) only
+    /// matters when the remembered result is itself empty -- a retry of a
+    /// block that already translated fine is still served from cache, not
+    /// resent. Extracted so this gate can be asserted without reaching the
+    /// translator at all (same reasoning as shouldRescueWholeChunkToPlamo).
+    static func shouldUseCachedReadingBlock(retryFailed: Bool, cachedIsEmpty: Bool) -> Bool {
+        !(retryFailed && cachedIsEmpty)
+    }
+
     /// Translates one reading-mode block at the given scheduler
     /// priority (fourth review 4R.1). Lines that exactly match a
     /// fixed UI term never reach the translator; the remaining lines go
@@ -5720,7 +5734,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // translations of 128 distinct blocks in two minutes — and the
         // wording changed between passes (three versions of one block).
         // A retry (addendum 3) skips a remembered failure, not a translation.
-        if let cached = Self.readingCache.value(for: text), !(retryFailed && cached.isEmpty) {
+        if let cached = Self.readingCache.value(for: text),
+           Self.shouldUseCachedReadingBlock(retryFailed: retryFailed, cachedIsEmpty: cached.isEmpty) {
             return Self.stripSpeakerEcho(Self.cleanReadingTranslation(cached), source: text)
         }
         // Note 0746: the work's atmosphere, characters, first-person rule,
@@ -5737,10 +5752,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ? await PlamoTranslator.$readingPrompt.withValue(prompt) {
                 await gatedTranslate(text,
                                      maxTokens: Self.readingTokenLimit(for: text),
-                                     priority: priority, whole: true) ?? ""
+                                     priority: priority, whole: true, retry: retryFailed) ?? ""
             }
             : await PlamoTranslator.$readingPrompt.withValue(prompt) {
-                await translateReadingBlockUncached(text, priority: priority)
+                await translateReadingBlockUncached(text, priority: priority, retry: retryFailed)
             }
         // Note 1035 C11: where Plamo gave nothing ("LT DUKE 556 ASSAULT
         // RIFLE", "CIGARETTES (FULL)" in the benchmark) and Gemma is already
@@ -5753,7 +5768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             var gemmaPrompt = prompt
             gemmaPrompt.engine = .gemma
             result = await PlamoTranslator.$readingPrompt.withValue(gemmaPrompt) {
-                await translateReadingBlockUncached(text, priority: priority)
+                await translateReadingBlockUncached(text, priority: priority, retry: retryFailed)
             }
             logger.record("reading_gemma_rescue", fields: ["ok": !result.isEmpty, "chars": text.count])
         }
@@ -5784,7 +5799,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             var plamoPrompt = prompt
             plamoPrompt.engine = .plamo
             result = await PlamoTranslator.$readingPrompt.withValue(plamoPrompt) {
-                await translateReadingBlockUncached(text, priority: priority)
+                await translateReadingBlockUncached(text, priority: priority, retry: retryFailed)
             }
             logger.record("reading_whole_plamo_rescue", fields: ["ok": !result.isEmpty, "chars": text.count])
         }
@@ -6550,7 +6565,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func translateReadingBlockUncached(_ text: String,
-                                               priority: TranslationScheduler.Priority) async -> String {
+                                               priority: TranslationScheduler.Priority,
+                                               retry: Bool = false) async -> String {
         // Button glyphs at either end and icon garbage in front are
         // removed before anything reaches the translator (C1/C2 of
         // the 21:2x candidate list): the model read a trailing "O"
@@ -6660,7 +6676,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return ""
             }
             let value = try? await translator.translate(rest.joined(separator: "\n"),
-                                                        maxTokens: Self.readingTokenLimit(for: rest.joined(separator: "\n")))
+                                                        maxTokens: Self.readingTokenLimit(for: rest.joined(separator: "\n")),
+                                                        retry: retry)
             translationScheduler.release()
             if let value {
                 translatedRest = value.components(separatedBy: .newlines)
@@ -6688,7 +6705,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             for line in rest {
                 if Task.isCancelled { complete = false; break }
                 if let value = await gatedTranslate(line, maxTokens: Self.readingTokenLimit(for: line),
-                                                    priority: priority) {
+                                                    priority: priority, retry: retry) {
                     perLine.append(value)
                 } else {
                     perLine.append("")
