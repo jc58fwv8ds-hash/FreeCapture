@@ -18,6 +18,23 @@ struct SubtitleChangeDetector {
     private var bestConfidence: Float = -1
     private var lastSeenAt: TimeInterval = 0
 
+    // Timestamp of the first sighting that grew into the block most
+    // recently confirmed (observe()'s caller never had this: frameAge
+    // on the detected/displayed logs only covers the single confirming
+    // OCR frame, not the sightings spent accumulating confidence before
+    // it). Speed-budget accounting (2026-12-28) found this pre-confirm
+    // window structurally unmeasured end to end, so it is surfaced here
+    // for whoever next wires main.swift's `detected` log line, the same
+    // way flushWithMetadata() surfaced flush()'s metadata.
+    private var candidateFirstSeenAt: TimeInterval = 0
+
+    /// Milliseconds from the first sighting of the just-confirmed block
+    /// to the observe() call that confirmed it (strong2/total3 path or
+    /// fast-path lookahead). nil until a block has been confirmed at
+    /// least once, and unchanged by an EOF `flush()`/`flushWithMetadata()`
+    /// (no "now" to measure against there).
+    private(set) var lastConfirmLatencyMs: Double?
+
     // A one-off short speaker line (the "fast path") is no longer emitted
     // on its single sighting. It is held here for exactly one more
     // observe() call, which acts as a one-frame lookahead: if the next
@@ -76,6 +93,7 @@ struct SubtitleChangeDetector {
             totalSightings = 1
             bestCandidate = text
             bestConfidence = confidence
+            candidateFirstSeenAt = time
         }
         candidateSeenAt = time
         if totalSightings == 1 && time - previousSeenAt > 0.5 &&
@@ -85,8 +103,12 @@ struct SubtitleChangeDetector {
             resetCandidate()
             return finalizedPending
         }
-        if strongSightings >= 2 { return finalizedPending ?? emitCandidate(latest: true) }
-        if totalSightings >= 3 { return finalizedPending ?? emitCandidate(latest: false) }
+        if strongSightings >= 2 {
+            return finalizedPending ?? emitCandidate(latest: true, confirmedAt: time)
+        }
+        if totalSightings >= 3 {
+            return finalizedPending ?? emitCandidate(latest: false, confirmedAt: time)
+        }
         return finalizedPending
     }
 
@@ -109,8 +131,10 @@ struct SubtitleChangeDetector {
             bestCandidate = pending.text
             bestConfidence = pending.confidence
             candidateSeenAt = pending.seenAt
+            candidateFirstSeenAt = pending.seenAt
             return nil
         }
+        lastConfirmLatencyMs = (time - pending.seenAt) * 1_000
         return finalizePendingFastPath(pending)
     }
 
@@ -160,9 +184,10 @@ struct SubtitleChangeDetector {
         bestConfidence = -1
     }
 
-    private mutating func emitCandidate(latest: Bool) -> String {
+    private mutating func emitCandidate(latest: Bool, confirmedAt: TimeInterval) -> String {
         current = latest ? candidate : bestCandidate
         currentKey = Self.comparisonKey(current)
+        lastConfirmLatencyMs = (confirmedAt - candidateFirstSeenAt) * 1_000
         resetCandidate()
         return current
     }

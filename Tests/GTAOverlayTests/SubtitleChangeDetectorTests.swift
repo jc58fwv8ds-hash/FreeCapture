@@ -175,6 +175,33 @@ final class SubtitleChangeDetectorTests: XCTestCase {
         XCTAssertNil(detector.flush())
     }
 
+    func testLastConfirmLatencyMsIsNilBeforeAnyConfirmation() {
+        let detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.lastConfirmLatencyMs)
+    }
+
+    func testLastConfirmLatencyMsMeasuresFirstSightingToStrongSightingConfirm() {
+        var detector = SubtitleChangeDetector()
+        _ = detector.observe("Hello\nthere", at: 0)
+        _ = detector.observe("Hello\nthere", at: 0.25)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 250, accuracy: 0.001)
+    }
+
+    func testLastConfirmLatencyMsMeasuresFirstSightingToThirdRoughSightingConfirm() {
+        var detector = SubtitleChangeDetector()
+        _ = detector.observe("swas gonna pick up a payment last nigit snamdidnt\nmake IL", at: 0, confidence: 1)
+        _ = detector.observe("Tint orwas gonna pick lip a payment last piglin satadidn\nmake IL", at: 0.25, confidence: 1)
+        _ = detector.observe("as gonna pick up a payment last niel bas asad\nmake it", at: 0.6, confidence: 1)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 600, accuracy: 0.001)
+    }
+
+    func testLastConfirmLatencyMsMeasuresFastPathLookaheadHold() {
+        var detector = SubtitleChangeDetector()
+        _ = detector.observe("Jason: Donnie!", at: 1, confidence: 0.5)
+        _ = detector.observe("Jason: Donnie!", at: 1.25, confidence: 0.5)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 250, accuracy: 0.001)
+    }
+
     func testFlushTextOnlyAndFlushWithMetadataAgreeOnTextForSameCandidate() {
         var detectorA = SubtitleChangeDetector()
         var detectorB = SubtitleChangeDetector()
