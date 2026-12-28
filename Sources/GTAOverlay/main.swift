@@ -15,6 +15,13 @@ private struct TranslationJob {
     let generation: Int
     let detectedAt: Date
     let frameAgeMilliseconds: Double
+    // SubtitleChangeDetector.lastConfirmLatencyMs at the moment this job's
+    // text was confirmed (nil until the detector's first confirm) -- the
+    // first-sighting-to-confirm gap addendum 81's sibling fix surfaced but
+    // left unwired; carried on the job so it reads the same value at
+    // "displayed" time that it read at "detected" time, not whatever the
+    // detector has moved on to since.
+    let confirmLatencyMs: Double?
     var attempt = 1
 }
 
@@ -1745,7 +1752,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                              lineCount: keptLines.count,
                                              generation: generation,
                                              detectedAt: Date(),
-                                             frameAgeMilliseconds: result.frameAgeMilliseconds)
+                                             frameAgeMilliseconds: result.frameAgeMilliseconds,
+                                             confirmLatencyMs: self.detector.lastConfirmLatencyMs)
                     self.detectedLines += job.lineCount
                     self.noteSubtitleLines(keptLines)
                     // Dialogue started over an auto-read display of
@@ -1760,7 +1768,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.enqueueTranslationJob(job, atFront: false)
                     self.logger.record("detected", id: job.id, seconds: seconds,
                                        fields: ["text": text, "lines": job.lineCount,
-                                                "queue_depth": self.pending.count])
+                                                "queue_depth": self.pending.count,
+                                                "confirm_latency_ms": job.confirmLatencyMs as Any])
                     self.processNextTranslation()
                 }
                 }
@@ -2048,7 +2057,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                 "overlay_visible": self.overlay?.isVisible ?? false,
                                                 "queue_depth": self.pending.count,
                                                 "display_latency_ms": job.frameAgeMilliseconds +
-                                                    Date().timeIntervalSince(job.detectedAt) * 1_000])
+                                                    Date().timeIntervalSince(job.detectedAt) * 1_000,
+                                                "confirm_latency_ms": job.confirmLatencyMs as Any])
                     print("Translation: \(translation)")
                     self.lastSubtitleForContext = (job.text, translation, Date())
                     self.minimumHold = DisplaySettings.minimumHold(for: translation)
