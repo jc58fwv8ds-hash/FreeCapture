@@ -701,6 +701,10 @@ final class ScreenOCRService {
     private let lock = NSLock()
     private var client: OCRWorkerClient?
     private var unavailableLogged = false
+    // Reused across fallback calls: ScreenOCR's CIContext sets up a
+    // render context on init, and the worker-disabled path (not the
+    // default) used to pay that cost on every single scan.
+    private let fallback = ScreenOCR()
 
     private var enabled: Bool {
         let defaults = UserDefaults.standard
@@ -733,7 +737,7 @@ final class ScreenOCRService {
 
     func recognizeBlocks(_ image: CGImage) throws -> [ScreenOCR.Block] {
         guard let worker = workerClient() else {
-            return try ScreenOCR().recognizeBlocks(image)
+            return try fallback.recognizeBlocks(image)
         }
         // No in-process fallback while the worker is enabled: a
         // Vision wedge in this process can only be cleared by
