@@ -60,5 +60,29 @@ final class RequestFailureClassificationTests: XCTestCase {
         }
         XCTAssertTrue(logged.contains { $0.0 == "translation_empty_input" })
         XCTAssertEqual(logged.first { $0.0 == "translation_empty_input" }?.1["whole"] as? Bool, true)
+        // By the time this fires, stripUnnamedSpeakerLabels has already
+        // recursed with the label stripped off, so chars reflects the
+        // leftover body text ("") -- not the original "Local: " (7 chars).
+        XCTAssertEqual(logged.first { $0.0 == "translation_empty_input" }?.1["chars"] as? Int, 0)
+    }
+
+    /// A requestTranslation throw (transport/server) during a whole-chunk
+    /// call must carry `whole: true` in translation_request_failed, the same
+    /// as translation_empty_input already does -- otherwise a live session
+    /// can't tell a whole-chunk transport failure apart from an ordinary
+    /// per-line one from the log alone, only from the (unreachable) server.
+    func testRequestFailedDuringWholeChunkLogsWholeFlag() async {
+        let translator = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
+        var logged: [(String, [String: Any])] = []
+        translator.onDiagnostic = { name, fields in logged.append((name, fields)) }
+        do {
+            _ = try await translator.translate("Some book chunk text.", whole: true)
+            XCTFail("expected a requestTranslation throw against a nonexistent server")
+        } catch {
+            // expected: no server listening at /nonexistent
+        }
+        let failed = logged.first { $0.0 == "translation_request_failed" }
+        XCTAssertNotNil(failed)
+        XCTAssertEqual(failed?.1["whole"] as? Bool, true)
     }
 }

@@ -515,7 +515,7 @@ final class PlamoTranslator {
             // nothing (e.g. a generic speaker label with no body line left
             // after stripUnnamedSpeakerLabels) looked identical in the logs
             // to a silent crash instead of a traceable empty-input case.
-            onDiagnostic?("translation_empty_input", ["whole": whole])
+            onDiagnostic?("translation_empty_input", ["whole": whole, "chars": text.count])
             throw TranslationError.emptyTranslation
         }
         let combined: String
@@ -524,7 +524,8 @@ final class PlamoTranslator {
         } catch {
             onDiagnostic?("translation_request_failed", [
                 "reason": Self.classifyRequestFailure(error),
-                "chars": text.count
+                "chars": text.count,
+                "whole": whole
             ])
             throw error
         }
