@@ -1034,3 +1034,45 @@ main.swift:5300-5335、addendum 11, 2026-12-02ユーザー決定）は意図的�
 仕様判断であり、今回のタスク範囲（読み物・字幕レーン）外のため未変更。どちらのレーンの
 規則を命令チップにも適用すべきかはユーザー判断が必要（選択肢: 現状維持／addendum 11を
 撤回して読み物レーンと同じ「出さない」に統一）。
+
+## 12. observe()のtop/videoSize未配線を確定（2026-12-28、コード未変更）
+
+**課題**: §10末尾の指摘（`observe()`呼び出しがconfidenceのみ渡していてtop/videoSizeは
+常にnilのまま）について、実値の入手可否と配線要否を確認した。
+
+**実値は入手可能**: 呼び出し元のクロージャ（`source.onResult`、main.swift:1627起点、
+`observe()`呼び出しはmain.swift:1675-1677）はその時点で`result.top`（CGFloat、
+main.swift:12）・`result.videoSize`（CGSize、main.swift:13）を既に保持しており、
+同じクロージャ内の数行後（通常確定パス、main.swift:1748-1751、及び収集モード、
+main.swift:1721-1723）で`TranslationJob`/`collectLine`に直接渡している。
+`observe(_:at:confidence:top:videoSize:)`（SubtitleChangeDetector.swift:60-62）の
+シグネチャは`top: CGFloat? = nil, videoSize: CGSize? = nil`を受け取れるので、
+`result.top`/`result.videoSize`をそのまま渡すこと自体は技術的に可能。
+
+**配線しても消費側が無い（死んだ配線になる）**: `observe()`に渡したtop/videoSizeは
+`pendingFastPath`（SubtitleChangeDetector.swift:45-46）にのみ格納される。これを
+読むのは3箇所——(1) `resolvePendingFastPath`（同58-61行、現171-177相当）は
+`pending.text`/`.confidence`/`.seenAt`だけを使い、top/videoSizeは読まない。
+(2) `finalizePendingFastPath`（同145-152行）も`pending.text`しか使わない。
+(3) `flushWithMetadata()`（同171-177行）だけがtop/videoSizeを`FlushedCandidate`
+として返す——が、main.swift側で`flushWithMetadata()`を呼んでいる箇所は**ゼロ**
+（`grep`で確認済み）。唯一のEOF/stop経路`flushDetectorAtStop()`（main.swift:1504-1505）
+は`detector.flush()`（テキストのみ返す版）を呼んでおり、§10で記録した通り
+`flushWithMetadata()`への切替は「stopで最後の字幕を出す」という表示仕様判断を伴うため
+見送り済みのまま。さらに通常の確定パス（totalSightings>=2/3、
+SubtitleChangeDetector.swift:106-111）は`observe()`の戻り値`changed`（テキストのみ）を
+使い、呼び出し元main.swiftはそのフレームの`result.top`/`result.videoSize`を**独立に**
+`TranslationJob`へ渡しているので、そちらも`observe()`に渡したtop/videoSizeを必要と
+しない。したがって現状のコンシューマ全体を見ても、`observe()`にtop/videoSizeを渡す
+変更は値を`pendingFastPath`に格納するだけで、どの経路からも読み出されない。
+
+**結論**: 実装しない。値は入手可能だが、配線しても死んだコードになるだけで表示挙動は
+一切変わらない。境界テストで固定すべき「伝わる」経路が存在しないため、テストも追加しない。
+
+**将来配線する場合の最小差分案**: (1) §10の`flushDetectorAtStop()`を
+`flushWithMetadata()`に切り替える仕様判断（停止時に最後の字幕を出すか）がユーザーに
+より先に決まること。(2) それが決まった上で、main.swift:1676の`observe()`呼び出しに
+`top: result.top, videoSize: result.videoSize`を追加する1行差分。(3)
+`flushDetectorAtStop()`側で`FlushedCandidate.top/.videoSize`を使い`TranslationJob`を
+組む差分（overlay/source解体順の扱いは§10の論点のまま未解決）。(2)単独の着手は
+(1)(3)なしでは無意味なので、3つはセットで決まるまで保留するのが妥当。
