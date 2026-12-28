@@ -72,6 +72,21 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ブッシュワッカー（カクテル）"))
     }
 
+    /// coversAllLines (PlamoTranslator.swift:1052) rejects an output line
+    /// as a translation unless containsJapanese says so; the boundary that
+    /// matters is CJK punctuation alone (U+3000-U+303F, e.g. "。"), which
+    /// sits outside both of containsJapanese's ranges (kana 0x3040-0x30FF,
+    /// kanji 0x4E00-0x9FFF) and so must NOT count as Japanese -- a
+    /// punctuation-only line must fall through to retry/repair instead of
+    /// being accepted as a real (if content-free) translation.
+    func testContainsJapanese() {
+        XCTAssertTrue(PlamoTranslator.containsJapanese("ジェイソン"))
+        XCTAssertTrue(PlamoTranslator.containsJapanese("日本語"))
+        XCTAssertFalse(PlamoTranslator.containsJapanese("Hello there"))
+        XCTAssertFalse(PlamoTranslator.containsJapanese(""))
+        XCTAssertFalse(PlamoTranslator.containsJapanese("。、！？"))
+    }
+
     func testAddendum33Duration() {
         XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: "30", hours: false), 1800)
         XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: "2", hours: true), 7200)
