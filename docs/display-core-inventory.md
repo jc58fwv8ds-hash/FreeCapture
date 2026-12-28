@@ -724,6 +724,75 @@ main.swift:4102-4104の`instruction_skipped_menu`と4112-4113/4127-4129の`instr
 - `instruction_redrifted`（main.swift:4261相当）経由の`show()`呼び出しも#6と同じ
   `OverlaySuppression`ゲートを通るため、同じ実害経路の対象（今回分けて検証していない）。
 
+**2026-12-28 11:0x再開: #6（`windowDidMiniaturize`迂回）の最小修正実装、main.swift編集権あり（今回のみ）**
+
+上記「未着手のまま残る課題」の1件目に着手した。判断の根拠（file:lineで確定）:
+
+- `alignOverlay`の遮蔽時分岐（main.swift:7596-7603、表の#7相当）は`OverlaySuppression.suppressed = true`を
+  立てた上で3ウィンドウを`orderOut`するだけで、`instructionOverlayShown`/`instructionBounds`/
+  `instructionMissCount`等の指示レーンの状態は一切リセットしない——表示を止めるが状態は維持する設計が
+  既にこの関数内に確定済み事例として存在する。
+- `clearInstructionLane`（main.swift:4191、表の#1）は逆に状態を全リセットする正規の消去経路だが、
+  呼び出し元は「候補が実際に消えた」（空候補分岐・TTL・`stopInput`・`hideAllOverlays`）場合のみで、
+  「プレビューが一時的に見えなくなっただけ」のケースには使われていない。
+- ミニマイズは「ゲーム画面の内容は変わらず、ただ見えなくなる」という点で`alignOverlay`の遮蔽
+  （他アプリに覆われて`occlusionState`が`.visible`を外れる）と同じ性質であり、`clearInstructionLane`が
+  対象とする「候補が消えた」ケースとは異なる。よって**`alignOverlay`の遮蔽分岐に揃える**（表示だけ止め、
+  状態は維持）のが整合的と判断した。
+
+**実装**: `windowDidMiniaturize`（main.swift:2503）に`OverlaySuppression.suppressed = true`を追加
+（`orderOut`呼び出しの直前）。これにより`show()`/`showPlates()`（OverlayWindow.swift:36、
+ReadingOverlay.swift:81/100、いずれも`guard !OverlaySuppression.suppressed else { return }`が先頭）は
+ミニマイズ中は全て無発火になり、#6で確認した「ミニマイズ中にscanForInstructionが新規候補を拾って
+`instructionOverlay?.show()`が無条件に`orderFrontRegardless()`してしまう」経路を構造的に塞いだ。
+`clearInstructionLane`は呼んでいない——理由は上記の通り、`alignOverlay`の遮蔽分岐がこのケースで
+状態を維持する設計を既に選んでいるのに揃えるため。
+
+**復帰（`windowDidDeminiaturize`）側は無変更で足りる**: 同関数は既に`alignOverlay()`を呼んでおり
+（main.swift:2546、旧2524）、`alignOverlay`は`OverlaySuppression.suppressed = !previewVisible`
+（main.swift:7619相当、現行の`guard`通過後）を**その時点の実際の`occlusionState`から再計算**し、
+`instructionOverlayShown`が真なら`orderFrontRegardless()`で再表示する（main.swift:7644-7647相当）。
+つまり復帰後にチップが「戻る」のは意図通り、かつ`alignOverlay`が元々持っていた再計算ロジックに
+乗るだけで新しい分岐は増えていない。
+
+**`readingOverlay`／字幕`overlay`への波及は意図通り（分けて確認）**: `OverlaySuppression.suppressed`は
+3レーン共有のフラグで、`overlay.show()`（字幕、OverlayWindow.swift:36）・`readingOverlay`の
+`show(blocks:)`/`showPlates()`（ReadingOverlay.swift:81/100）も同様にミニマイズ中は無発火になる。これは
+`alignOverlay`の遮蔽分岐が元から3レーン同時に止めている設計（main.swift:7599-7601で3ウィンドウとも
+`orderOut`、`suppressed`も共有）と完全に同一の挙動であり、新たな波及ではなく**既存の共有設計をもう一つの
+契機（ミニマイズ）にも適用しただけ**——「プレビューが見えていない間は3レーンとも描画しない」という
+addendum 8の原則がミニマイズにも一貫して効くようになった、という意味で意図通りと判断した。
+
+**境界テスト**: `testShowNoOpsWhileOverlaySuppressed`（Tests/GTAOverlayTests/ReadingCleanupTests.swift、
+H1の2テストの直後）を追加。`ReadingOverlayWindow`を直接構築し、`OverlaySuppression.suppressed = true`の
+状態で`show(blocks:)`を呼んでも`chipRectsForObstacles()`が空のまま（＝`draw()`の空items分岐がクリアした
+だけで実際のチップ内容は一切書き込まれていない）ことを確認し、同じ呼び出しを`suppressed = false`に戻して
+再実行すると非空になることで対照を取った（テスト内で`OverlaySuppression.suppressed`の元の値を保存・
+`defer`で復元——プロセス共有のstatic varのため他テストを汚染しないよう配慮）。`windowDidMiniaturize`自体は
+`preview`/`overlay`の実ウィンドウ生成を要するため、既存テスト群と同じく直接の呼び出しテストは追加して
+いない（addendum 75のテスト境界と同じ制約）。
+
+**未確認のまま残る点（はっきり明記）**:
+- **実画面でのミニマイズ→復帰の目視確認は今回未実施**。この修正でチップが浮遊しなくなること、
+  復帰後に正しい内容のチップが戻ること、いずれも「直った」とは言わず未確認として報告する。
+- #6が過去に実際に踏まれたかどうかは、前回追加した`instruction_hidden_miniaturize`ログが
+  今回の診断セッション群（最新2026-12-27 22:07、新規プレイデータなし）にまだ記録されていないため
+  依然として裏付けなし。
+- 復帰直後に表示される内容が、ミニマイズ中に裏で更新された`instructionShownResults`/`instructionBounds`
+  （drift更新分岐、main.swift:4286-4294）を反映した**描画されていない**状態のまま`orderFrontRegardless()`
+  される可能性がある——`show()`がno-opだった間はラベルビューの`items`も実際には更新されないため、
+  復帰直後の一瞬だけ古い見た目のまま前面に出ることがあり得る。これは`alignOverlay`の遮蔽分岐が元々
+  抱えている同じ特性（新規ではない）であり、今回はこの特性自体の是非を判断する範囲外として未着手。
+- フラッピング仮説（10:0x記載分）・`instruction_redrifted`経由の同ゲート検証（上記「未着手」リスト2/3件目）は
+  引き続き未着手。
+
+`swift build`クリーン、`swift test` 171 run/19 skipped/0 failures（前回169からの差分2の内訳：169ベースライン＋
+表示担当の本修正が追加した`testShowNoOpsWhileOverlaySuppressed`（Tests/GTAOverlayTests/ReadingCleanupTests.swift:1392、
+コミット543fe5b）1件＋正確さ担当の`testIsEchoedExampleMisfiresOnSubstringInLongWholeOutput`
+（同ファイル:285、コミットddf9a42、`PlamoTranslator.swift`のwhole-modeバイパス/ラベルのみ行の2件修正に付随）1件。
+並行していた速度担当セッションのコミットa4950ec（`Sources/GTAOverlay/OCRWorker.swift`のみ、+5/-1行）は
+テストファイルを一切変更しておらず、テスト数には寄与していない）。コミット543fe5b。**実画面は今回未実施。**
+
 ### 9.2 左右重複
 
 **H1（本命）**: `dedupedBlocks`（main.swift:958、コメント自体が「短い文が左右に"二枚"として割れる」というこの症状
