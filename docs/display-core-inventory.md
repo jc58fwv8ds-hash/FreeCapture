@@ -541,6 +541,89 @@ main.swiftの変更は不要（`chipRectsForObstacles()`のシグネチャ・mai
 描画を許すように仕様変更される必要があり、それをしない限りこの配線は死んだままなので、単独でやる価値が
 あるかは次回main.swift担当と要相談。
 
+**H2「実害なし」結論のログ裏付けパス（2026-12-28 09:3x、コード未変更、main.swift非接触）:**
+上のH2確定（09:0x）は「コードの追跡のみに基づく」と自ら明記していたため、今回は既存診断ログ
+（`~/Library/Application Support/GTAOverlay/diagnostics/session-*.jsonl`、スイープ上限で保持されている
+直近20セッション、2026-12-26 12:xx〜2026-12-27 12:xx台、計約13万行）を読み直して裏付けを取った。
+
+*集計できた数字:* `instruction_displayed` 1872件、`instruction_cleared`（`handleInstructionCandidate`の
+空候補分岐、main.swift:4220-4223のみが出すログ）844件。プレート表示相当のイベント
+（`reading_layout`の`kind:"phone_plates"`132件＋`kind:"menu_cover"`76件＋`addPlates`の`reading_plates_added`
+5件、main.swift:5801/6257/6327由来）計213件。`instruction_displayed`から直後の`instruction_cleared`までを
+セッション内で時系列ペアリングできたのは844組（表示のたびに毎回ペアが解決するとは限らない——同じ
+プロンプトがclearを経ずに再表示/redrift更新される場合はペア化されず対象外、よって1872件中残り1028件は
+今回の集計の範囲外）。このペアの表示→clear間隔は最小0.0秒、中央値3.0秒、平均3.51秒、**最大42.0秒**。
+
+*反例（プレートと指示チップの時間的重なり）が見つかった:* 844組のうち、**22組**で、clearが実際に発生する
+前に`reading_layout`（`phone_plates`/`menu_cover`）が最低1回ログされていた——つまりアプリ自身の状態が
+「指示チップはまだ表示中」と記録している間にプレートの再描画が起きている。さらに844組のうち43組は、
+`screenOwnedElsewhere`由来の`instruction_skipped_menu`/`instruction_skipped_phone`（画面オーナー権ゲートが
+真になったことを示すログ、main.swift:4101-4113）が**2回以上**ログされてからようやくclearが発生していた——
+addendum 78の`immediateClear`はゲートが真になった**最初のスキャン**で即座にクリアする設計（main.swift:
+4212「`if immediateClear || instructionMissCount >= 6`」、missCountを待たずに発火するはず）だが、ログ上は
+そう動いていない回がある。
+
+*実例1（session-CF4799BC、03:42:37〜03:42:49、file:lineはmain.swift側、ログは生ログから直接引用）:*
+03:42:37に`instruction_displayed`（"PHOTO STUDIO • SELECT X BACK"）。03:42:40/44/45/46/47/48(×2)/49の
+**7回**`instruction_skipped_menu`がログされ（`menuScreenActive`が真＝`screenOwnedElsewhere`が真と読める
+ので、理論上は03:42:40の時点でimmediateClearが発火しclearがログされるはず）、しかし`instruction_cleared`
+が実際に出るのは**03:42:49**——その間、03:42:46に`reading_layout`(`kind:"menu_cover"`, blocks:4)が
+ログされている。つまりアプリの記録上、指示チップは少なくとも03:42:46の時点でまだ「表示中」のまま、
+3秒後の03:42:49にようやくclearされた。
+
+*実例2（session-D14651AA、10:37:40〜10:37:51）:* `reading_layout`(`kind:"phone_plates"`)が10:37:30から
+断続的に出続けている最中の10:37:40に新規`instruction_displayed`（"It's GIVE BACK DAY for Kelly County
+SO..."）。以降`instruction_skipped_cluster`（中央密集フィルタ、`screenOwnedElsewhere`とは別ゲート、
+main.swift:4131-4140）が11回連続でログされ、その間に`phone_plates`が5回再描画された後、10:37:51に
+ようやく`instruction_cleared`（6ミスの猶予期間経由とみられる）。こちらは`screenOwnedElsewhere`ではなく
+中央密集フィルタ側の猶予期間が、電話プレートの再描画サイクルより長く効いてしまった例。
+
+*これが意味すること:* H2の「プレートが出ている間、指示チップはこのゲートにより構造的に描画自体が
+起こらない」という結論の前提（ゲートが働けば同一スキャンで即時クリアされる）は、今回読んだログの
+範囲では**成立していない回が複数ある**。ただし上記はいずれも「H1（mirroredChipRectsの相互回避）」とも
+「H2（showPlatesがmirroredChipRectsを書かない件）」とも別の経路——`screenOwnedElsewhere`/
+`instructionMissCount`/`clearInstructionLane`の呼び出しタイミングという、main.swiftの指示チップ・ゲート
+ロジックそのものの話であり、ReadingOverlay.swiftには一切コードが無い（`menuScreenActive`は main.swift:
+4483、`instructionMissCount`の扱いは main.swift:4193-4224、いずれもReadingOverlay.swiftの管轄外）。
+よって**ReadingOverlay.swift単体で完結する修正は不可能**——今回は実装せず、main.swift変更が要る
+ことだけを確定させ、最小差分案を下に残す。
+
+*今回のトレースで原因を特定しきれなかった点:* コードを読む限り`immediateClear`は`instructionMissCount`の
+猶予を待たずに最初のゲート真判定で発火するはずで、なぜ実例1で7回のゲート真判定を跨いでclearが
+遅延したのかは、既存のログだけでは判別できない。`clearInstructionLane`の呼び出し元4箇所のうち
+`handleInstructionCandidate`の空候補分岐（main.swift:4220）だけが`instruction_cleared`を出し、
+`stopInput`（main.swift:1520）と`hideAllOverlays`（main.swift:2901）は区別可能なログを一切出さない
+（`healthTick`のTTL経由、main.swift:4867は`instruction_ttl_cleared`を出すが、今回の20セッションでは
+0件——TTLがこの遅延の原因である可能性は除外できる）。したがって「表示中のはずのチップが実際には
+別経路で既にクリアされていたが、その経路がログに出ない」可能性も否定はできないが、`stopInput`/
+`hideAllOverlays`はユーザー操作やセッション終了契機であり、実例1のような数秒〜十数秒間隔での
+頻発を説明できるものではない。
+
+*数えられなかった項目（0件ではなく「ログに該当フィールドが無い」）:*
+- **座標/矩形の重なり**: `instruction_displayed`・`reading_layout`・`reading_plates_added`のいずれも
+  bounds/rectフィールドを持たない（fab77a8で`instruction_displayed`/`reading_overlay_displayed`に
+  追加されたのは`window`/`generation`のみ）。このため上記22件は「アプリの状態が両方"表示中"と
+  記録していた」ことの確認であり、画面上で実際にチップとプレートのピクセル矩形が重なったかどうかは
+  **今回のログ形式では判定不能**。
+- **`mirroredChipRects`の相互回避が効かなかった件数**: H1/H2が扱う`mirroredChipRects`自体の値は
+  診断ログのどこにも出力されていない（今回grepで再確認、0件ではなく非計装）。02db9b0のH1修正が
+  実際に効いたかどうかも、このログ形式のままでは今後も計測できない。
+- **`stopInput`/`hideAllOverlays`経由のクリア件数**: 上記の通りログ非出力のため、これらの経路が
+  今回の22件や43件にどれだけ寄与したかは不明（0と断定しない）。
+
+*次回main.swift編集時の最小差分案（診断ログの追加のみ、挙動変更なし、未実装）:*
+main.swift:4102-4104の`instruction_skipped_menu`と4112-4113/4127-4129の`instruction_skipped_phone`の
+`fields`に`"chip_shown": self.instructionOverlayShown`と`"miss_count": self.instructionMissCount`を
+追加する。これだけで、次にこの遅延が再現した際、ゲート真判定のその瞬間に「アプリ自身は表示中だと
+思っているか」「ミスカウントがいくつか」が直接ログに残り、今回のような前後の状態推測に頼らず原因を
+特定できる。挙動は変えないので境界テストは「ログフィールドが増えること」の確認のみで足りるはずだが、
+このフィールド追加自体がmain.swiftの変更であり、表示担当の今回のファイル所有範囲外のため実装しない。
+
+`swift build`クリーン、`swift test`実行——件数は本addendum末尾のコミット記録を参照。ドキュメントのみの
+変更で、ReadingOverlay.swift・main.swift・辞書・fewshotはいずれも未変更。**実画面は今回未確認**——
+上記はすべて過去ログの読み直しであり、現在のビルドで実際にチップとプレートが画面上で重なって見える
+かどうかはプレイ中の目視でのみ判断できる。
+
 ### 9.2 左右重複
 
 **H1（本命）**: `dedupedBlocks`（main.swift:958、コメント自体が「短い文が左右に"二枚"として割れる」というこの症状
