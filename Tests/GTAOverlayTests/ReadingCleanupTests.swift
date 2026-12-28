@@ -270,6 +270,28 @@ final class ReadingCleanupTests: XCTestCase {
                        ["Mandy: No! I-I have to know."])
     }
 
+    /// §9.1 whole-mode candidate: isEchoedExample's bigram-overlap check
+    /// divides by min(outputPairs, answerPairs) (PlamoTranslator.swift:850),
+    /// so a long, otherwise-correct multi-sentence translation that merely
+    /// *contains* a fixed fewshot answer as a substring (a book/poster page
+    /// quoting a line that also happens to be a fewshot example, unrelated
+    /// to this input) scores >= 0.8 and is flagged as an echo — the whole
+    /// paragraph, not just the quoted sentence. Only a single short subtitle
+    /// line is lost today when this fires (translate()'s non-whole path and
+    /// attemptLine's per-line path); wiring isEchoedExample into the
+    /// whole:true path (translate(), PlamoTranslator.swift:513-526) would
+    /// let one coincidental substring match discard an entire merged book
+    /// chunk instead. Locked here as evidence for leaving it unwired.
+    func testIsEchoedExampleMisfiresOnSubstringInLongWholeOutput() {
+        let quotedAnswer = "スナック、飲み物、タバコを売る近所のボデガ。"
+        let longParagraph = "ここは昔ながらの商店街だった。"
+            + quotedAnswer
+            + "観光客も地元の客も、この店の前を通らずには帰れない。"
+        XCTAssertTrue(PlamoTranslator.isEchoedExample(
+            input: "A long travel-magazine paragraph about this neighborhood's shops and history.",
+            output: longParagraph))
+    }
+
     /// Note 0139.
     func testNote0139() {
         XCTAssertEqual(AppDelegate.translateButtonRow("A SAVE CURRENT OUTFIT A BACK"), "A 今の衣装を保存 A 戻る")
@@ -1352,5 +1374,41 @@ final class ReadingCleanupTests: XCTestCase {
         reading.orderOut(nil)
         XCTAssertTrue(ReadingOverlayWindow.chipRectsForObstacles().isEmpty,
                       "the reading lane's own orderOut still clears its chip rects")
+    }
+
+    /// §9.1 windowDidMiniaturize fix (main.swift:2503): `show()`/`showPlates()`
+    /// on every lane (OverlayWindow.swift:36, ReadingOverlay.swift:81,100)
+    /// already no-op while `OverlaySuppression.suppressed` is true — this is
+    /// the same mechanism `alignOverlay`'s occlusion branch
+    /// (main.swift:7596-7603) relies on to keep overlays from drawing over
+    /// other apps while the preview isn't visible. windowDidMiniaturize now
+    /// sets the same flag so a prompt scanned while minimized cannot float a
+    /// chip independent of the minimized preview. Boundary: a `show()` call
+    /// made while suppressed must leave the window's drawn content exactly
+    /// as it was, observed via the same chip-rect side effect the two tests
+    /// above use (`draw()`'s empty-items branch, ReadingOverlay.swift:240-242,
+    /// clears the mirrored rects — so an un-mutated `items` list from a
+    /// no-op `show()` forces the rects empty even after a forced redraw).
+    func testShowNoOpsWhileOverlaySuppressed() throws {
+        let wasSuppressed = OverlaySuppression.suppressed
+        defer { OverlaySuppression.suppressed = wasSuppressed }
+
+        let frame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let reading = ReadingOverlayWindow(over: frame)
+        let videoSize = CGSize(width: 1920, height: 1080)
+        let block = (source: "ZOOM", translation: "ズーム",
+                     bounds: CGRect(x: 0.10, y: 0.10, width: 0.05, height: 0.03))
+
+        OverlaySuppression.suppressed = true
+        reading.show(blocks: [block], videoSize: videoSize)
+        _ = try XCTUnwrap(reading.snapshotImage())
+        XCTAssertTrue(ReadingOverlayWindow.chipRectsForObstacles().isEmpty,
+                      "show() while suppressed must not populate the chip")
+
+        OverlaySuppression.suppressed = false
+        reading.show(blocks: [block], videoSize: videoSize)
+        _ = try XCTUnwrap(reading.snapshotImage())
+        XCTAssertFalse(ReadingOverlayWindow.chipRectsForObstacles().isEmpty,
+                       "the identical show() call succeeds once unsuppressed, confirming the prior assertion tested suppression and not an unrelated setup gap")
     }
 }

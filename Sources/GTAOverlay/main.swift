@@ -2502,23 +2502,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) { alignOverlay() }
     func windowDidMiniaturize(_ notification: Notification) {
         guard (notification.object as? NSWindow) == preview else { return }
-        // §9.1 diagnostic (display-lane audit): this orderOut, unlike
-        // alignOverlay's own occlusion-driven one, never sets
-        // OverlaySuppression.suppressed (alignOverlay returns at its
-        // own isMiniaturized guard before reaching that line) and
-        // never calls clearInstructionLane — instructionOverlayShown
-        // is left exactly as it was. scanForInstruction does not check
-        // isMiniaturized either, so a candidate scanned while
-        // minimized can still reach handleInstructionCandidate's
-        // show() call, which is not gated on this window's miniaturized
-        // state. chip_shown/miss_count let a future log read tell
-        // whether that combination ever actually fires live. No
-        // behavior change.
+        // §9.1 fix: this orderOut used to leave OverlaySuppression.suppressed
+        // untouched (alignOverlay's own occlusion-driven suppression returns
+        // at its isMiniaturized guard, main.swift:7587, before ever reaching
+        // its `suppressed = !previewVisible` line) and never called
+        // clearInstructionLane. scanForInstruction does not check
+        // isMiniaturized, so a candidate scanned while minimized could still
+        // reach handleInstructionCandidate's instructionOverlay?.show() call
+        // (main.swift:4288, 4401) and have it actually draw/orderFrontRegardless
+        // — a chip floating independent of the minimized preview, on top of
+        // whatever app is now in front. Fixed by setting `suppressed = true`
+        // here too, matching alignOverlay's occlusion branch (7597-7603)
+        // exactly: show()/showPlates() on all three lanes (OverlayWindow.swift:36,
+        // ReadingOverlay.swift:81,100) no-op while suppressed, same as when the
+        // preview is merely occluded. Deliberately NOT calling
+        // clearInstructionLane: the occlusion branch doesn't reset
+        // instructionOverlayShown/instructionBounds/instructionMissCount
+        // either (7598-7603 only orderOut's and returns), so lane state is
+        // preserved the same way here — clearInstructionLane is reserved for
+        // the empty-candidate/TTL/hideAllOverlays/stopInput sites (main.swift:4191),
+        // a different, heavier reset this path has never used. On
+        // windowDidDeminiaturize, alignOverlay() (called below) recomputes
+        // `suppressed = !previewVisible` from the live occlusion state and
+        // re-fronts each window whose Shown flag is still true (7623-7630) —
+        // no separate unsuppress step needed here.
         if instructionOverlayShown {
             logger.record("instruction_hidden_miniaturize",
                           fields: ["chip_shown": instructionOverlayShown,
                                    "miss_count": instructionMissCount])
         }
+        OverlaySuppression.suppressed = true
         overlay.orderOut(nil); readingOverlay?.orderOut(nil); instructionOverlay?.orderOut(nil)
     }
     func windowDidDeminiaturize(_ notification: Notification) { alignOverlay() }
