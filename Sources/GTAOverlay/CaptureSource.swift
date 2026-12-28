@@ -308,7 +308,6 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     private var lastOCRBandSignature: [UInt8] = []
     private var lastOCRTextiness = 0
     private var loggedOCRInterval: Double = CaptureSource.ocrPollInterval
-    private var lastWakeLoggedAt: Double = 0
     private var lastSubtitleTextAtStorage: Double = 0
     private var latestFullSignatureStorage: [UInt8] = []
 
