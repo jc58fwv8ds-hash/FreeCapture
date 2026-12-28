@@ -509,7 +509,16 @@ final class PlamoTranslator {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !inputLines.isEmpty else { throw TranslationError.emptyTranslation }
-        let combined = try await requestTranslation(text, maxTokens: maxTokens)
+        let combined: String
+        do {
+            combined = try await requestTranslation(text, maxTokens: maxTokens)
+        } catch {
+            onDiagnostic?("translation_request_failed", [
+                "reason": Self.classifyRequestFailure(error),
+                "chars": text.count
+            ])
+            throw error
+        }
         if whole {
             let cleaned = combined.trimmingCharacters(in: .whitespacesAndNewlines)
             // A book/poster chunk skips the per-line coversAllLines gate
@@ -866,6 +875,38 @@ final class PlamoTranslator {
             if shared / Double(min(outputPairs.count, answerPairs.count)) >= 0.8 { return true }
         }
         return false
+    }
+
+    // Buckets a requestTranslation failure by cause, not content, so a
+    // live session can tell a dead/unreachable server apart from a
+    // deterministic model-side rejection without ever logging the
+    // dialogue text itself.
+    static func classifyRequestFailure(_ error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut: return "timeout"
+            case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet: return "unreachable"
+            case .cancelled: return "cancelled"
+            default: return "transport_\(urlError.code.rawValue)"
+            }
+        }
+        if error is CancellationError { return "cancelled" }
+        if error is DecodingError { return "decode" }
+        if let translationError = error as? TranslationError {
+            switch translationError {
+            case .badResponse(let status, _): return "http_\(status)"
+            case .emptyTranslation: return "empty"
+            case .serverNotReady: return "server_not_ready"
+            case .serverTerminated: return "server_terminated"
+            case .foreignServer: return "foreign_server"
+            case .missingModel: return "missing_model"
+            case .missingRuntime: return "missing_runtime"
+            case .untranslatedOutput: return "untranslated_output"
+            case .incompleteTranslation: return "incomplete"
+            case .garbageInput: return "garbage_input"
+            }
+        }
+        return "other"
     }
 
     private func requestTranslation(_ text: String, maxTokens: Int) async throws -> String {
