@@ -51,6 +51,7 @@ struct DisplaySlotState {
 /// unwired no-op (slice 7).
 final class DisplayCoordinator {
     private var slots: [DisplaySlot: DisplaySlotState] = [:]
+    private var observedScreenKind: ScreenKind = .none
 
     func state(for slot: DisplaySlot) -> DisplaySlotState {
         slots[slot] ?? DisplaySlotState()
@@ -66,6 +67,37 @@ final class DisplayCoordinator {
     func isStillValid(_ slot: DisplaySlot, against fingerprint: String) -> Bool {
         // No-op placeholder: see docs/display-core-inventory.md §8 slice 7.
         true
+    }
+
+    /// §13's first read-state migration: §3.2 #5 / `ReadingValidityJudgment
+    /// .screenKindDebounce`'s only input, `ScreenKindTracker.stable`
+    /// (ReadingDisplayState.swift), mirrored here so the coordinator can
+    /// compute that one judgment unaided. Unlike the other four, this
+    /// judgment's read state was already a single debounced value in its
+    /// own type rather than loose AppDelegate fields, so there is nothing
+    /// to add to `DisplaySlotState` for it — mirroring `stable` after each
+    /// `screenKindTracker.observe(...)` call is the whole migration.
+    /// main.swift is not wired to call this yet (§13's step (2) note).
+    func observeScreenKind(_ kind: ScreenKind) {
+        observedScreenKind = kind
+    }
+
+    /// Independent calculation of §3.2 #5, equivalent to the book/phone
+    /// branches in `revalidateReadingChips` (main.swift:4718, 4754):
+    /// `screenKindTracker.stable == .book` / `== .phone`. Returns `nil` for
+    /// every other slot, since no call site applies this judgment to them
+    /// (`.readingContent(.menuCover/.messageCard/.gameplayChips)` and
+    /// `.subtitle`/`.instructionChip` are all decided by the other four
+    /// judgments instead — see §3.2).
+    func isScreenKindValid(for slot: DisplaySlot) -> Bool? {
+        switch slot {
+        case .readingContent(.book):
+            return observedScreenKind == .book
+        case .readingContent(.phonePlates):
+            return observedScreenKind == .phone
+        default:
+            return nil
+        }
     }
 }
 

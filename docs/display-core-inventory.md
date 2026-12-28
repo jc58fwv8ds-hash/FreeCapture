@@ -1149,3 +1149,65 @@ DisplayCoordinator.swift:30-37）へ実際に移し替える、スライス3〜5
 `existing`（呼び出し側の既存ロジック）と`coordinator`（新判定）が独立した計算に
 なった後で初めて、本節と同じ集計が意味を持つ比較になる。(1)(2)なしに実アプリの
 ログだけ集めても、恒等関数である限り結果は変わらない。
+
+### 13.1 前提条件(1)の第一歩: 5判定の依存状態棚卸しと最小依存1件の移行（2026-12-28）
+
+上記(1)を5判定すべて一度にやるのは一歩として大きすぎるため、まず依存状態が最も
+小さい1判定を選んで独立計算できる形にした。各判定が実際に読む状態をfile:lineで
+棚卸しすると：
+
+| # | 判定 | 読む状態 | 個数 |
+|---|---|---|---|
+| 1 | fingerprintMissCount | `readingMismatchCount`（main.swift:4689 incl.）、`readingShownFingerprint`（main.swift:4583）、`autoReadShownFingerprint`（main.swift:1247）、`bookReader?.isVisible`（main.swift:4712）、`phoneShownKeys`（main.swift:4745）、`screenKindTracker.stable`（#5を内部参照、main.swift:4718,4754） | 6 |
+| 2 | continuationOverlap | `autoReadShownTexts`（main.swift:429）、`lastAutoReadFingerprint`（main.swift:1244）、`pendingAutoReadTexts`、jaccard 0.15/0.75・containment 0.8の3閾値（main.swift:3520,3538-3539） | 4 |
+| 3 | boundsDrift | `phoneShownBounds`（main.swift:5920）、`menuShownBounds`（main.swift:5930）、各0.012/0.02許容差（辞書2本・キー別） | 2（ただし辞書） |
+| 4 | validationTTL | `lastReadingValidationAt`（main.swift:1123）、`readingValidatedSignature`（main.swift:1134、`screenChangedSinceReadingValidation()`経由でCaptureSourceの`latestFullSignature`も参照）、`autoReadBusy`、`readingOverlayShown\|\|readingPanelAutoShown`、15秒定数（main.swift:4950-4953） | 4 |
+| 5 | screenKindDebounce | `screenKindTracker.stable`（main.swift:4644宣言、main.swift:4718,4754で参照） | **1** |
+
+**選定根拠**: #5が唯一、読む状態が1個だけ（`ScreenKindTracker.stable`、
+`Sources/GTAOverlay/ReadingDisplayState.swift`で既に2スキャン確認のデバウンス済み）で、
+かつ閾値や辞書を伴わない単純な等価比較（`stable == .book` / `== .phone`）。他の4判定は
+いずれも2個以上の状態、または辞書・複数閾値を伴い、1ステップで移すには大きすぎる。
+よって#5を今回の移行対象に選んだ。
+
+**実装**（DisplayCoordinator.swift範囲のみ、main.swift・CaptureSource.swift・辞書系は無改変）:
+`DisplayCoordinator`に`observedScreenKind: ScreenKind`を追加し、
+`observeScreenKind(_:)`で更新、`isScreenKindValid(for:) -> Bool?`で
+`.readingContent(.book)`→`observedScreenKind == .book`、
+`.readingContent(.phonePlates)`→`observedScreenKind == .phone`、
+それ以外のスロットは`nil`（この判定を使わないため）を返す。`DisplaySlotState`の
+フィールド（bounds/fingerprint/shownAt）には何も足していない——#5の読む状態が
+スロットごとの値ではなく、スロット種別（`.book`/`.phonePlates`というcase自体）と
+1個の共有デバウンス値の比較でしかないため、§6.4のフィールドに対応物が無いのは
+欠落ではなくこの判定の性質そのもの。
+
+**等価性の境界テスト**（Tests/GTAOverlayTests/DisplayCoordinatorTests.swift）:
+`testScreenKindJudgmentMatchesScreenKindTrackerAtEveryStep`が実際の
+`ScreenKindTracker`インスタンスへbook/phone混在のフリッカー列を`observe`しつつ、
+その`stable`を毎回`observeScreenKind`へミラーし、`isScreenKindValid(for:)`が
+`revalidateReadingChips`のインライン比較（main.swift:4718,4754相当）と全ステップで
+一致することを確認（デバウンス境界——単発の矛盾スキャンでは切り替わらない点も含む）。
+`testScreenKindJudgmentIsNilForSlotsThatDoNotUseIt`がこの判定を使わない5スロット全てで
+`nil`になることを確認。swift test: 196実行・19 skip・0失敗（2026-12-28、コミット
+前時点）。
+
+**main.swiftへの配線に必要な最小差分案**（今回は実施せず、案のみ記録。main.swiftは
+正確さ担当の編集権のため）:
+1. `noteScreenScanForMenu`内、`screenKindTracker.observe(...)`呼び出し直後
+   （main.swift:4672）に`displayCoordinator.observeScreenKind(screenKindTracker.stable)`
+   を1行追加。
+2. `revalidateReadingChips`のbook分岐（main.swift:4718,4725）・phone分岐
+   （main.swift:4754,4761）のログ内`coordinator:`引数を、現行の
+   `displayCoordinator.isStillValid(by: .screenKindDebounce, echoing: <値>)`から
+   `displayCoordinator.isScreenKindValid(for: .readingContent(.book))`（book側）/
+   `.readingContent(.phonePlates)`（phone側）に差し替える——ここで初めて
+   `coordinator`フィールドが`existing`と独立した値になり、§9.1の食い違い集計が
+   意味を持つ。
+3. (1)(2)の後も`existing`側の分岐・クリア呼び出しは一切変更しない（本判定は
+   まだ観測専用、置き換えはしない）。
+
+**未確認事項**: 実アプリでの実画面確認は未実施（起動禁止のため）。上記配線案
+(1)(2)はコード上の計画であり、main.swiftへ実際に適用・実行して`existing`と
+`coordinator`が実データ上でも一致するかはまだ確認していない。残り4判定
+（fingerprintMissCount/continuationOverlap/boundsDrift/validationTTL）の移行は
+今回の範囲外（依存状態がより大きいため次回以降の課題として残す）。
