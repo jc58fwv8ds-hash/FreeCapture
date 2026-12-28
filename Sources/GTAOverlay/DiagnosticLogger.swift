@@ -69,7 +69,20 @@ final class DiagnosticLogger {
     /// heavy day, and every frame's OCR text is in them). At
     /// startup, before this session's own file exists, keep the
     /// newest 20 sessions and drop anything older than 7 days.
-    private static func sweepOldSessions(in directory: URL) {
+    ///
+    /// Before a session is actually removed, and only if it has
+    /// enough `ocr_frame` records to be real capture data rather
+    /// than a short-lived stub (an instant test-run restart, a
+    /// window opened and closed within the same second), its
+    /// `ocr_ms`/`confirm_latency_ms` distributions are folded into
+    /// a tiny rolling summary file first (`summarizeBeforeRemoval`
+    /// -> `appendSummary`), so repeated restarts under the
+    /// 20-session cap don't keep erasing the only numbers a speed
+    /// pass can measure against (see performance_optimization_pass
+    /// addendum 84). The summary file has its own bounded cap —
+    /// see `summaryLimit` — so this doesn't reintroduce unbounded
+    /// retention through a side door.
+    static func sweepOldSessions(in directory: URL) {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
             at: directory,
@@ -88,9 +101,75 @@ final class DiagnosticLogger {
         let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
         for (index, entry) in dated.enumerated() {
             if index >= 20 || entry.1 < cutoff {
+                summarizeBeforeRemoval(entry.0, in: directory)
                 try? fm.removeItem(at: entry.0)
             }
         }
+    }
+
+    /// Minimum `ocr_frame` count for a doomed session to be worth
+    /// summarizing. Below this, it's a stub (no real capture ran)
+    /// and is just dropped as before — summarizing it would only
+    /// pad the summary file with zero-sample noise.
+    static let minFramesForSummary = 50
+
+    /// How many summaries the rolling file keeps, oldest dropped
+    /// first. Each entry is a handful of numbers (no OCR text, no
+    /// frame content), so even at the cap this is a few KB total —
+    /// an explicit, small, constant disk ceiling, not a growing log.
+    static let summaryLimit = 200
+
+    static func summarizeBeforeRemoval(_ sessionURL: URL, in directory: URL) {
+        guard let data = try? Data(contentsOf: sessionURL),
+              let text = String(data: data, encoding: .utf8) else { return }
+        var ocrMs: [Double] = []
+        var confirmMs: [Double] = []
+        for line in text.split(separator: "\n") {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)),
+                  let record = object as? [String: Any],
+                  let phase = record["phase"] as? String else { continue }
+            if phase == "ocr_frame" {
+                if let ms = record["ocr_ms"] as? Double { ocrMs.append(ms) }
+            } else if phase == "detected" {
+                if let ms = record["confirm_latency_ms"] as? Double { confirmMs.append(ms) }
+            }
+        }
+        guard ocrMs.count >= minFramesForSummary else { return }
+        let summary: [String: Any] = [
+            "session": sessionURL.deletingPathExtension().lastPathComponent,
+            "summarized_at": Date().ISO8601Format(),
+            "ocr_frame_count": ocrMs.count,
+            "ocr_ms": percentiles(ocrMs),
+            "confirm_latency_ms": confirmMs.isEmpty ? NSNull() : percentiles(confirmMs)
+        ]
+        appendSummary(summary, in: directory)
+    }
+
+    static func percentiles(_ samples: [Double]) -> [String: Double] {
+        let sorted = samples.sorted()
+        func at(_ p: Double) -> Double {
+            sorted[Int((Double(sorted.count - 1) * p).rounded())]
+        }
+        return ["p50": at(0.5), "p90": at(0.9), "p95": at(0.95), "max": sorted[sorted.count - 1]]
+    }
+
+    static let summaryFileName = "session-summaries.jsonl"
+
+    /// Appends one summary line, then trims to `summaryLimit`
+    /// newest entries — a fixed-size ring buffer on disk, parsed
+    /// and rewritten here since JSONL has no in-place truncation.
+    static func appendSummary(_ summary: [String: Any], in directory: URL) {
+        guard let data = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]) else { return }
+        let url = directory.appendingPathComponent(summaryFileName)
+        var lines: [String] = []
+        if let existing = try? String(contentsOf: url, encoding: .utf8) {
+            lines = existing.split(separator: "\n").map(String.init)
+        }
+        lines.append(String(data: data, encoding: .utf8)!)
+        if lines.count > summaryLimit {
+            lines.removeFirst(lines.count - summaryLimit)
+        }
+        try? (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
     func record(_ phase: String, id: Int? = nil, seconds: TimeInterval? = nil,

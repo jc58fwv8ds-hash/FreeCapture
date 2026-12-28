@@ -35,4 +35,121 @@ final class DiagnosticLoggerTests: XCTestCase {
                         "nil Double? must still serialize the key, as JSON null")
         XCTAssertTrue(record["confirm_latency_ms"] is NSNull)
     }
+
+    // MARK: - sweepOldSessions / summary-before-removal boundary tests
+
+    private func makeTempDiagnosticsDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiagnosticLoggerTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Writes a session file with `frameCount` ocr_frame lines (ocr_ms
+    /// 50...50+frameCount-1) plus one "detected" line per frame
+    /// (confirm_latency_ms 10...10+frameCount-1), backdated by `age`
+    /// seconds so sweepOldSessions's 7-day cutoff and newest-20 sort
+    /// are both exercisable from a test.
+    @discardableResult
+    private func writeSession(in dir: URL, name: String, frameCount: Int, ageSeconds: TimeInterval) throws -> URL {
+        let url = dir.appendingPathComponent("session-\(name).jsonl")
+        var lines: [String] = []
+        for i in 0..<frameCount {
+            lines.append("{\"phase\":\"ocr_frame\",\"ocr_ms\":\(50 + i)}")
+            lines.append("{\"phase\":\"detected\",\"confirm_latency_ms\":\(10 + i)}")
+        }
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        let backdated = Date().addingTimeInterval(-ageSeconds)
+        try FileManager.default.setAttributes([.modificationDate: backdated], ofItemAtPath: url.path)
+        return url
+    }
+
+    private func readSummaryLines(in dir: URL) -> [[String: Any]] {
+        let url = dir.appendingPathComponent(DiagnosticLogger.summaryFileName)
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").compactMap {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+        }
+    }
+
+    func testStubSessionEvictedByCapLeavesNoSummary() throws {
+        let dir = try makeTempDiagnosticsDir()
+        for i in 0..<21 {
+            try writeSession(in: dir, name: "stub\(i)", frameCount: 1, ageSeconds: Double(i))
+        }
+        DiagnosticLogger.sweepOldSessions(in: dir)
+        XCTAssertTrue(readSummaryLines(in: dir).isEmpty,
+                      "a 1-frame stub below minFramesForSummary must not produce a summary")
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .filter { $0.hasPrefix("session-") }
+        XCTAssertEqual(remaining.count, 20, "cap still keeps exactly the newest 20 sessions")
+    }
+
+    func testRealSessionEvictedByCapLeavesSummaryBeforeDeletion() throws {
+        let dir = try makeTempDiagnosticsDir()
+        // Oldest-by-mtime real session, pushed out once 20 newer ones exist.
+        let doomed = try writeSession(in: dir, name: "real-doomed",
+                                       frameCount: DiagnosticLogger.minFramesForSummary,
+                                       ageSeconds: 10000)
+        for i in 0..<20 {
+            try writeSession(in: dir, name: "newer\(i)", frameCount: 1, ageSeconds: Double(i))
+        }
+        DiagnosticLogger.sweepOldSessions(in: dir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: doomed.path),
+                       "the pushed-out session file itself is still removed")
+        let summaries = readSummaryLines(in: dir)
+        XCTAssertEqual(summaries.count, 1)
+        XCTAssertEqual(summaries.first?["ocr_frame_count"] as? Int, DiagnosticLogger.minFramesForSummary)
+        let ocrMs = try XCTUnwrap(summaries.first?["ocr_ms"] as? [String: Any])
+        XCTAssertEqual(ocrMs["max"] as? Double, Double(49 + DiagnosticLogger.minFramesForSummary))
+    }
+
+    func testFrameCountExactlyAtThresholdIsSummarizedOneBelowIsNot() throws {
+        let dir = try makeTempDiagnosticsDir()
+        try writeSession(in: dir, name: "at-threshold", frameCount: DiagnosticLogger.minFramesForSummary, ageSeconds: 10 * 24 * 3600)
+        try writeSession(in: dir, name: "below-threshold", frameCount: DiagnosticLogger.minFramesForSummary - 1, ageSeconds: 10 * 24 * 3600)
+        // Both are past the 7-day cutoff, independent of the count-20 cap.
+        DiagnosticLogger.sweepOldSessions(in: dir)
+        let summaries = readSummaryLines(in: dir)
+        XCTAssertEqual(summaries.count, 1, "only the session at/above minFramesForSummary is summarized")
+        XCTAssertEqual(summaries.first?["session"] as? String, "session-at-threshold")
+    }
+
+    func testSevenDayCutoffEvictsAndSummarizesIndependentlyOfCountCap() throws {
+        let dir = try makeTempDiagnosticsDir()
+        // Only one session, well under the count-20 cap, but past the 7-day cutoff.
+        try writeSession(in: dir, name: "old-real", frameCount: DiagnosticLogger.minFramesForSummary, ageSeconds: 8 * 24 * 3600)
+        DiagnosticLogger.sweepOldSessions(in: dir)
+        XCTAssertEqual(readSummaryLines(in: dir).count, 1)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .filter { $0.hasPrefix("session-") && $0 != DiagnosticLogger.summaryFileName }
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func testSummaryFileIsBoundedByRingBufferCap() throws {
+        let dir = try makeTempDiagnosticsDir()
+        // Seed the summary file already past its cap directly, then force
+        // one more real eviction and confirm the file is trimmed, not left
+        // to grow past summaryLimit.
+        var seeded: [String] = []
+        for i in 0..<(DiagnosticLogger.summaryLimit + 5) {
+            seeded.append("{\"session\":\"seed\(i)\",\"ocr_frame_count\":1}")
+        }
+        let summaryURL = dir.appendingPathComponent(DiagnosticLogger.summaryFileName)
+        try (seeded.joined(separator: "\n") + "\n").write(to: summaryURL, atomically: true, encoding: .utf8)
+        try writeSession(in: dir, name: "fresh-real", frameCount: DiagnosticLogger.minFramesForSummary, ageSeconds: 8 * 24 * 3600)
+        DiagnosticLogger.sweepOldSessions(in: dir)
+        let summaries = readSummaryLines(in: dir)
+        XCTAssertEqual(summaries.count, DiagnosticLogger.summaryLimit,
+                       "ring buffer must trim to summaryLimit, never grow past it")
+        XCTAssertEqual(summaries.last?["session"] as? String, "session-fresh-real",
+                       "the newest summary survives the trim; oldest seeded entries are dropped")
+    }
+
+    func testPercentilesOfSingleSampleReturnThatSample() {
+        let stats = DiagnosticLogger.percentiles([42.0])
+        XCTAssertEqual(stats["p50"], 42.0)
+        XCTAssertEqual(stats["p90"], 42.0)
+        XCTAssertEqual(stats["max"], 42.0)
+    }
 }
