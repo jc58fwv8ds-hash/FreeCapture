@@ -202,6 +202,54 @@ final class SubtitleChangeDetectorTests: XCTestCase {
         XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 250, accuracy: 0.001)
     }
 
+    // Guards against candidateFirstSeenAt surviving past the group it
+    // anchored: a second, unrelated block confirmed long after the first
+    // must report its own first-sighting gap, not one inflated by the
+    // first block's (much earlier) anchor.
+    func testLastConfirmLatencyMsUsesFreshAnchorAfterPriorConfirmation() {
+        var detector = SubtitleChangeDetector()
+        _ = detector.observe("Hello\nthere", at: 0)
+        _ = detector.observe("Hello\nthere", at: 0.25)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 250, accuracy: 0.001)
+
+        _ = detector.observe("Goodbye\nworld", at: 10)
+        _ = detector.observe("Goodbye\nworld", at: 10.1)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 100, accuracy: 0.001)
+    }
+
+    // A candidate that never confirms and is instead abandoned because the
+    // next frame flickers back to matching the already-confirmed `current`
+    // (matchesCurrent's resetCandidate path) must not leave its
+    // candidateFirstSeenAt behind for the next, genuinely new block to
+    // inherit.
+    func testLastConfirmLatencyMsUsesFreshAnchorAfterCandidateAbandonedByMatchingCurrent() {
+        var detector = SubtitleChangeDetector()
+        _ = detector.observe("Hello\nthere", at: 0)
+        _ = detector.observe("Hello\nthere", at: 0.25)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 250, accuracy: 0.001)
+
+        _ = detector.observe("Completely different line", at: 5)
+        _ = detector.observe("Hello\nthere", at: 5.1)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 250, accuracy: 0.001)
+
+        _ = detector.observe("Brand new caption text", at: 20)
+        _ = detector.observe("Brand new caption text", at: 20.15)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 150, accuracy: 0.001)
+    }
+
+    // A single, never-confirmed sighting followed by an empty-text clear
+    // (the >2.5s silence reset) must not leak its candidateFirstSeenAt into
+    // a later, unrelated block that does confirm.
+    func testLastConfirmLatencyMsUsesFreshAnchorAfterSilenceClear() {
+        var detector = SubtitleChangeDetector()
+        _ = detector.observe("Something short", at: 0)
+        _ = detector.observe("", at: 10)
+
+        _ = detector.observe("Fresh caption appears", at: 20)
+        _ = detector.observe("Fresh caption appears", at: 20.3)
+        XCTAssertEqual(detector.lastConfirmLatencyMs ?? -1, 300, accuracy: 0.001)
+    }
+
     func testFlushTextOnlyAndFlushWithMetadataAgreeOnTextForSameCandidate() {
         var detectorA = SubtitleChangeDetector()
         var detectorB = SubtitleChangeDetector()
