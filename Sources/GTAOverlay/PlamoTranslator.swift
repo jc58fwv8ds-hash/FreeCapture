@@ -74,6 +74,19 @@ final class PlamoTranslator {
         failedLines[key] = nil
         return false
     }
+    /// Whether a line already remembered as a failure (`recentlyFailed`)
+    /// should still be skipped without a new request. Extracted as a pure
+    /// function (same reasoning as main.swift's shouldRescueWholeChunkToPlamo)
+    /// because `translate()`'s multi-line loop is only reached after an
+    /// unconditional combined request at the top of that function -- with
+    /// no live server, that combined request always throws first, so this
+    /// boundary has no other way to be asserted without a real model.
+    /// `retry` (main.swift's `retryFailed`, once wired down to this layer)
+    /// means the caller is deliberately re-asking despite the remembered
+    /// failure, so it must not be skipped.
+    static func shouldSkipRecentFailure(retry: Bool, recentlyFailed: Bool) -> Bool {
+        !retry && recentlyFailed
+    }
     func rememberFailedLine(_ line: String) {
         let key = Self.lineFailureKey(line)
         guard !key.isEmpty else { return }
@@ -472,7 +485,18 @@ final class PlamoTranslator {
         return outLines.joined(separator: "\n")
     }
 
-    func translate(_ text: String, maxTokens: Int = 256, whole: Bool = false) async throws -> String {
+    /// `retry`: a caller explicitly re-asking for a translation it
+    /// already got nothing for (main.swift's `retryFailed`) reaches this
+    /// function through the exact same multi-line path as the original
+    /// attempt. Without this flag, any line that failed within the last
+    /// `lineFailureLifetime` is short-circuited by `recentlyFailed` below
+    /// before a request is ever sent — the "retry" never reaches the
+    /// network, let alone the model, regardless of temperature. `retry`
+    /// skips that lookup for this call only; a line that fails again
+    /// still calls `rememberFailedLine` (refreshing its timestamp), so an
+    /// unrelated later call for the same line is still deduplicated as
+    /// before.
+    func translate(_ text: String, maxTokens: Int = 256, whole: Bool = false, retry: Bool = false) async throws -> String {
         let normalized = normalizeSlang(OCRFixes.apply(text))
         if normalized != text { onNormalized?(text, normalized) }
         let text = normalized
@@ -500,7 +524,7 @@ final class PlamoTranslator {
         // *was* applied broadly, per the same pass).
         let (strippedText, strippedLabels) = Self.stripUnnamedSpeakerLabels(from: text)
         if !strippedLabels.isEmpty {
-            let translated = try await translate(strippedText, maxTokens: maxTokens, whole: whole)
+            let translated = try await translate(strippedText, maxTokens: maxTokens, whole: whole, retry: retry)
             let rawLineCount = text.components(separatedBy: "\n").count
             return Self.restoreUnnamedSpeakerLabels(translated: translated, rawLineCount: rawLineCount,
                                                       labels: strippedLabels)
@@ -588,7 +612,7 @@ final class PlamoTranslator {
             var translated: [String?] = []
             var knownFailures = Set<Int>()
             for (index, line) in inputLines.enumerated() {
-                if recentlyFailed(line) {
+                if Self.shouldSkipRecentFailure(retry: retry, recentlyFailed: recentlyFailed(line)) {
                     knownFailures.insert(index)
                     translated.append(nil)
                     continue

@@ -505,6 +505,23 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(t.recentlyFailed("..."))
     }
 
+    /// main.swift's `retryFailed: true` re-enters translateReadingBlock
+    /// after the outer ReadingTranslationCache gave back a remembered
+    /// empty result, but `translate()`'s per-line loop (reached only once
+    /// an already-succeeded combined request doesn't cover every line) is
+    /// gated by `recentlyFailed` regardless of that caller intent -- so a
+    /// retry of a block whose lines were already remembered via
+    /// rememberFailedLine (note 0233) would otherwise skip them again
+    /// without ever asking the model a second time. shouldSkipRecentFailure
+    /// is the extracted boundary: only `retry: false` + a remembered
+    /// failure skips.
+    func testShouldSkipRecentFailureBoundary() {
+        XCTAssertTrue(PlamoTranslator.shouldSkipRecentFailure(retry: false, recentlyFailed: true))
+        XCTAssertFalse(PlamoTranslator.shouldSkipRecentFailure(retry: true, recentlyFailed: true))
+        XCTAssertFalse(PlamoTranslator.shouldSkipRecentFailure(retry: false, recentlyFailed: false))
+        XCTAssertFalse(PlamoTranslator.shouldSkipRecentFailure(retry: true, recentlyFailed: false))
+    }
+
     /// Note 0733 (misuzu layout).
     func testMisuzuLayoutRules() {
         XCTAssertEqual(ReadingLayout.panelLine(source: "Cal\nKeep it down. 10 more minutes.",
