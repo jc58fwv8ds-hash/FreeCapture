@@ -512,7 +512,17 @@ final class PlamoTranslator {
         let combined = try await requestTranslation(text, maxTokens: maxTokens)
         if whole {
             let cleaned = combined.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty else { throw TranslationError.emptyTranslation }
+            // A book/poster chunk skips the per-line coversAllLines gate
+            // (its line count never matches the merged source), but the
+            // same minimum bar still applies: real Japanese, no script
+            // that has no place in this output (Arabic/Vietnamese/U+FFFD,
+            // same as every other path -- see containsForeignScript).
+            // Without this, a Plamo fallback answer that failed Gemma's
+            // own containsJapanese/containsForeignScript check upstream
+            // reached the reading overlay unfiltered.
+            guard !cleaned.isEmpty, Self.containsJapanese(cleaned), !Self.containsForeignScript(cleaned) else {
+                throw TranslationError.emptyTranslation
+            }
             return cleaned
         }
         if Self.coversAllLines(combined, inputLines: inputLines),
@@ -1043,7 +1053,7 @@ final class PlamoTranslator {
         }
     }
 
-    private static func coversAllLines(_ translation: String, inputLines: [String]) -> Bool {
+    static func coversAllLines(_ translation: String, inputLines: [String]) -> Bool {
         let outputLines = translation.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -1052,6 +1062,14 @@ final class PlamoTranslator {
             guard containsJapanese(target), !containsForeignScript(target) else { return false }
             let sourceText = source.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             if sourceText.count >= 4 && target.lowercased().contains(sourceText) { return false }
+            // A source line with a speaker label ("Lucia: Get down!") whose
+            // translated line still has the label but nothing after it
+            // ("ルシア：") is the label surviving while the dialogue itself
+            // was dropped -- not a real translation of that line.
+            if source.range(of: ": ") != nil, let colon = target.range(of: "："),
+               target[colon.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return false
+            }
         }
         return true
     }

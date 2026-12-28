@@ -87,6 +87,22 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(PlamoTranslator.containsJapanese("。、！？"))
     }
 
+    /// coversAllLines accepted a speaker label whose dialogue was dropped
+    /// ("Lucia: Get down now!" -> "ルシア：") as a real translation: the
+    /// label alone contains Japanese and no foreign script, and the raw
+    /// English source never resurfaces, so neither prior check caught it.
+    /// A missing body after the label must now fail the line so it goes
+    /// to retry/repair instead of displaying as a label with no dialogue.
+    func testCoversAllLinesRejectsLabelWithDroppedBody() {
+        XCTAssertFalse(PlamoTranslator.coversAllLines("ルシア：", inputLines: ["Lucia: Get down now!"]))
+        XCTAssertFalse(PlamoTranslator.coversAllLines("ルシア：　", inputLines: ["Lucia: Get down now!"]))
+        // A real translation with content after the label still passes.
+        XCTAssertTrue(PlamoTranslator.coversAllLines("ルシア：伏せて！", inputLines: ["Lucia: Get down now!"]))
+        // No speaker label in the source: an unrelated trailing "：" in
+        // the output (not this bug's shape) is not penalized by this check.
+        XCTAssertTrue(PlamoTranslator.coversAllLines("注意：", inputLines: ["Warning"]))
+    }
+
     func testAddendum33Duration() {
         XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: "30", hours: false), 1800)
         XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: "2", hours: true), 7200)
