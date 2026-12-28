@@ -148,8 +148,17 @@ display-lane-audit の addendum 78/79 が実例を記録している通り、#1�
 
 ### 3.4 ウィンドウ可視性のみを変える経路（フラグ非同期のまま）
 
-- `windowDidMiniaturize`（main.swift:2459-2462）— `overlay`/`readingOverlay`/`instructionOverlay` を `orderOut` するのみ。
-  `readingOverlayShown` 等は一切触らない（次の表示サイクルで再同期される前提）。
+- `windowDidMiniaturize`（main.swift:2503-2521、旧2459-2462）— `overlay`/`readingOverlay`/`instructionOverlay` を
+  `orderOut` するのみ。`readingOverlayShown`/`instructionOverlayShown` 等は一切触らない。
+  **訂正（2026-12-28 10:5x、§9.1指示レーン棚卸しで確定）**: 本節は当初「次の表示サイクルで再同期される前提」と
+  記していたが、この前提は指示レーンに関しては成立しない。再同期を担うはずの`alignOverlay`は
+  `!preview.isMiniaturized`をガードの先頭に置いており（main.swift:7571）、ミニマイズ中は
+  `OverlaySuppression.suppressed`を`true`にする行（7580）に到達しない——つまりミニマイズは
+  「窓を隠す」ことはしても「再表示をブロックする」ことをしていない。`scanForInstruction`はミニマイズを
+  見ないまま動き続けるため、ミニマイズ中に新規候補が来ると`instructionOverlay.show()`が
+  `OverlaySuppression.suppressed==false`のまま`orderFrontRegardless()`を呼び、チップが浮遊表示され得る
+  （詳細・診断ログ追加は§9.1 2026-12-28 10:5x節）。`readingOverlay`/`overlay`（字幕）も同じ
+  `OverlaySuppression`を共有するため、同型のリスクを持つ可能性があるが、今回は指示レーンのみ確認した。
 - `applicationWillTerminate` — `overlay.close()` のみ。終了時なので無害。
 
 ## 4. ドリフト補正パターンの4重実装（addendum 10/65/68/76）
@@ -644,6 +653,76 @@ main.swift:4102-4104の`instruction_skipped_menu`と4112-4113/4127-4129の`instr
 崩す点滅リスクがあるため。単一消去経路（`clearInstructionLane`）、`immediateClear`のミスカウント閾値、
 中央密集フィルタ（4131-4140）はいずれも変更していない。
 `swift build`クリーン、`swift test` 168 run/19 skipped/0 failures。**実画面は今回未確認。**
+
+**2026-12-28 10:5x 再開: 指示レーン消去経路の全数棚卸し（main.swift編集権あり、今回のみ）**
+
+上記フラッピング仮説が実例1と整合しないまま残っていたため、今回は仮説検証を一旦止め、`clearInstructionLane`
+を通らない迂回路の有無を先に確定させた。main.swift内`instructionOverlay`/`instructionOverlayShown`への
+全参照をgrepし、消去・可視性変更に関わる経路を全数列挙:
+
+| # | 経路 | file:line | `clearInstructionLane`経由 | 状態の後始末 | 区別可能なログ |
+|---|---|---|---|---|---|
+| 1 | `clearInstructionLane`本体 | main.swift:4191-4216（旧4174） | 正規本体 | 全スタンプ一括リセット | 今回追加（下記） |
+| 2 | `stopInput` | main.swift:1520で呼び出し、1533-1535で`instructionOverlay`自体の`close()`/`nil`化を追加で実行 | ○（1520） | ○（1533-1535は窓オブジェクト自体の解放であり、呼び出し時点で既に`instructionOverlayShown==false`なので二重クリアではなく無害な冪等操作） | 専用イベント無し（今回`instruction_lane_cleared`で解消） |
+| 3 | `hideAllOverlays` | main.swift:2908（旧2901） | ○ | ○ | 専用イベント無し（同上） |
+| 4 | `handleInstructionCandidate`空候補分岐 | main.swift:4233-4241（旧4226-4237） | ○ | ○ | `instruction_cleared`（`wasShown`時のみ、既存） |
+| 5 | `healthTick`のTTL | main.swift:4888（旧4881） | ○ | ○ | `instruction_ttl_cleared`（既存） |
+| 6 | `windowDidMiniaturize` | main.swift:2503-2521（旧2503-2506） | **✗（直接`orderOut`のみ）** | **✗（`instructionOverlayShown`等は一切リセットされない）** | 今回`instruction_hidden_miniaturize`を追加（下記） |
+| 7 | `alignOverlay`の遮蔽時`orderOut` | main.swift:7584-7586（旧7567-7569） | ✗（意図的・後述） | 意図的に維持（表示フラグはそのまま、`OverlaySuppression.suppressed`が代わりにガードする） | 既存ログ無し（可視性のみの経路のため追加せず） |
+| 8 | `alignOverlay`の復帰時`orderFrontRegardless` | main.swift:7612-7615（旧7595-7597） | N/A（再表示側） | `instructionOverlayShown`を読むだけ | N/A |
+
+**#6が唯一の真の迂回路と確定。実害経路（構造確認のみ、ログ未裏付け）:** `OverlaySuppression.suppressed`
+（デフォルト`false`、OverlayWindow.swift:12）を`true`にする書き込みは`alignOverlay`内の1箇所のみ
+（main.swift:7580、旧7565）で、その手前のガード`guard let preview, let overlay, !preview.isMiniaturized else { return }`
+（main.swift:7571、旧7555）が**ミニマイズ中は関数全体を手前で`return`させる**ため、ミニマイズ中は
+`OverlaySuppression.suppressed`が一度も`true`にならない。`windowDidMiniaturize`自身もこのフラグを
+触らない。一方`scanForInstruction`（main.swift:3905〜）のガード列には`isMiniaturized`の確認が無く、
+ミニマイズ中も`source.latestFrame`（アプリ自身のプレビューとは別の外部キャプチャ）を使ったスキャンは
+継続する。新規候補や`refreshedInstructionBlocks`のドリフト更新が来ると`instructionOverlay?.show(...)`
+（main.swift:4256/4369付近相当）が呼ばれ、`show()`（ReadingOverlay.swift:98-112）は
+`OverlaySuppression.suppressed`だけをゲートに`orderFrontRegardless()`を無条件に呼ぶ——つまり
+**プレビュー窓をミニマイズした後でも、ミニマイズ中に新しい指示チップ候補が来れば、そのチップが
+画面上にフロート表示され得る**（addendum 8が本来防いだはずの「他アプリの上にプレート/チップが浮く」
+と同じ症状がミニマイズ経路だけ再現し得る）。これは今回のコード読解のみで確定した構造的経路であり、
+**既存診断ログでの裏付け・実画面での再現確認はいずれも未実施**（ミニマイズ操作自体が診断ログに記録
+されておらず、過去セッションで実際に踏まれたかどうかは今回判別できない）。副次効果として、
+`instructionOverlayShown`が`true`のまま残ることで`screenScanIdleSkip`（main.swift:3309-3313相当）の
+アイドル判定が偽のまま維持され、ミニマイズ中もフルレートのスキャンが続く（表示ではなく速度担当の
+領域のため、ここでは指摘のみ）。
+
+**今回の対応方針:** #6の`OverlaySuppression`配線自体を直すと`readingOverlay`/`overlay`（字幕）にも
+影響する共有状態の挙動変更になり、「挙動を変えずに」の範囲を超えるため**見送り**。代わりに診断ログ
+2件のみを追加（いずれも挙動変更なし、ログ追加のみ）:
+1. `windowDidMiniaturize`（main.swift:2503）に`instruction_hidden_miniaturize`
+   （`chip_shown`/`miss_count`）——ミニマイズ時点で指示チップが表示中だったかを記録し、次回#6の
+   実害経路が実際に踏まれているかをログで追跡できるようにした。
+2. `clearInstructionLane`本体（main.swift:4191）に`instruction_lane_cleared`
+   （`reason`/`chip_shown`/`miss_count`、何かが実際にactiveだった場合のみ）——#2 `stopInput`と#3
+   `hideAllOverlays`経由のクリアが専用イベントを持たず区別できない、という前回(09:3x/10:0x)からの
+   持ち越し課題を解消。`reason`に渡される文字列（"stop_input"／`hideAllOverlays`の`reason`／
+   "instruction_cleared"／"ttl"）がそのままフィールドに残るため、次回このログだけで4箇所のうちどれが
+   発火したか判別できる。
+
+両方ともログ追加のみで分岐条件・既存の`reason`文字列・`immediateClear`/ミスカウント閾値は無変更。
+境界テストは`testDisplayCoreSlice3ClearInstructionLaneIsIdempotentWhenNothingActive`
+（Tests/GTAOverlayTests/ReadingCleanupTests.swift:1198）が「何もactiveでない状態での呼び出しが
+ログを増やさない」ことの間接的な裏付けになっている（新規テストは追加していない——ログ出力自体を
+アサートする既存のテストハーネスが無く、今回の追加はいずれも既存の`wasShown`/`wasActive`型の
+ガード条件を再利用しただけで新しい分岐を持たないため、境界テストで追う対象が実質無い）。
+
+`swift build`クリーン、`swift test` 169 run/19 skipped/0 failures（前回168からの差分1件は環境要因、
+本変更によるテスト数増減ではない）。**実画面は今回未実施**——`instruction_hidden_miniaturize`が
+実際に発火するか、発火後に浮遊チップが見えるかは次回プレイ中の目視でのみ判断できる。
+
+**未着手のまま残る課題:**
+- #6の`OverlaySuppression`配線自体の修正（`windowDidMiniaturize`または`alignOverlay`のどちらかで
+  ミニマイズ時に`suppressed = true`を立てる）は挙動変更になるため未実装。次回着手する場合、
+  `readingOverlay`/`overlay`（字幕）も同じ`OverlaySuppression`を共有するため、3レーン同時の挙動変更に
+  なる点に注意。
+- フラッピング仮説（menuScreenActiveのフィンガープリントずれ、10:0x記載）は実例1との不整合が
+  未解消のまま。今回追加した2件のログで次回の再現を待つ。
+- `instruction_redrifted`（main.swift:4261相当）経由の`show()`呼び出しも#6と同じ
+  `OverlaySuppression`ゲートを通るため、同じ実害経路の対象（今回分けて検証していない）。
 
 ### 9.2 左右重複
 

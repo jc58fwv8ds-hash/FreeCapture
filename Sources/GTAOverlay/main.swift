@@ -2502,6 +2502,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) { alignOverlay() }
     func windowDidMiniaturize(_ notification: Notification) {
         guard (notification.object as? NSWindow) == preview else { return }
+        // §9.1 diagnostic (display-lane audit): this orderOut, unlike
+        // alignOverlay's own occlusion-driven one, never sets
+        // OverlaySuppression.suppressed (alignOverlay returns at its
+        // own isMiniaturized guard before reaching that line) and
+        // never calls clearInstructionLane — instructionOverlayShown
+        // is left exactly as it was. scanForInstruction does not check
+        // isMiniaturized either, so a candidate scanned while
+        // minimized can still reach handleInstructionCandidate's
+        // show() call, which is not gated on this window's miniaturized
+        // state. chip_shown/miss_count let a future log read tell
+        // whether that combination ever actually fires live. No
+        // behavior change.
+        if instructionOverlayShown {
+            logger.record("instruction_hidden_miniaturize",
+                          fields: ["chip_shown": instructionOverlayShown,
+                                   "miss_count": instructionMissCount])
+        }
         overlay.orderOut(nil); readingOverlay?.orderOut(nil); instructionOverlay?.orderOut(nil)
     }
     func windowDidDeminiaturize(_ notification: Notification) { alignOverlay() }
@@ -4172,6 +4189,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Idempotent: safe to call even when nothing is currently shown or
     /// translating.
     func clearInstructionLane(reason: String) {
+        // §9.1 diagnostic (display-lane audit): stopInput and
+        // hideAllOverlays call this with their own `reason` but emit no
+        // event of their own, so a log read could not tell their clears
+        // apart from each other or from a no-op call (TTL and the
+        // empty-candidate branch already log their own event name, with
+        // their own gating, at their call sites — unchanged). Gated the
+        // same way instruction_cleared is (only when something was
+        // actually active) so an idempotent call stays silent. No
+        // behavior change: this never feeds a condition, only a log.
+        let wasActive = instructionOverlayShown || !instructionTranslatingText.isEmpty
+        if wasActive {
+            logger.record("instruction_lane_cleared",
+                          fields: ["reason": reason, "chip_shown": instructionOverlayShown,
+                                   "miss_count": instructionMissCount])
+        }
         if instructionOverlayShown {
             instructionOverlay?.orderOut(nil)
         }
