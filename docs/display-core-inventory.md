@@ -858,6 +858,83 @@ main.swift:4298-4306の`promptMatches`分岐（同一プロンプトのドリフ
 `swift test`は今回docsのみの変更のため未実行（直前の11:0x時点の171 run/19 skipped/0 failuresから
 コード側の変更は無いため、件数は変わらない前提）。
 
+**2026-12-28 12:0x再開: フラッピング仮説（43組・最大42.0秒・中央値3.0秒）の根本原因調査
+（main.swift編集権あり、今回のみ。コード読解と既出数字との照合のみ、新規ログ集計はしていない）**
+
+**(d) まず確定: `immediateClear`自体のロジックは堅牢——一度ゲートが真になれば同一スキャン内で
+即座にクリアする。** `handleInstructionCandidate`の空候補分岐（main.swift:4250-4286）を精読した結果、
+`if immediateClear || instructionMissCount >= 6`（main.swift:4271）は`instructionMissCount`の値に
+関わらず`immediateClear`が真なら無条件にその場で`clearInstructionLane`を呼ぶ。この分岐に入るには
+`instructionOverlayShown || !instructionTranslatingText.isEmpty`（main.swift:4252）が真である必要が
+あるが、`instructionOverlayShown`への代入は全ファイル中3箇所のみ（main.swift:1535
+`stopInput`、main.swift:4223 `clearInstructionLane`、main.swift:4417 表示完了コールバック——grep確認済み）
+で、中間状態を持たない単純な真偽値であり、非同期の`instructionTask`完了コールバック
+（main.swift:4355-4426）も`requestID == self.instructionRequestID`（main.swift:4368、
+`clearInstructionLane`が4229行目で`instructionRequestID += 1`するため不一致になる）でクリア後の
+stale再表示を阻止している。**したがって「ゲートが真と判定されてからクリアが実行されるまで」の
+区間そのものには遅延が入り得ない**——遅延があるとすれば、`screenOwnedElsewhere`
+（main.swift:4185: `menuScreenActive || systemScreenRecent || phoneScreenRecent || phoneNow ||
+bookScreenRecent`）が**最初に真になるまでの時間**の側にあるはずだと的を絞った。
+
+**(e) 新しく見つけた経路: `phoneScreenRecent`/`systemScreenRecent`の唯一の更新元が、
+`scanForInstruction`自身の`promptSeenAt`更新によって最大数十秒ブロックされ得る。**
+`lastSystemScreenAt`/`lastPhoneScreenAt`への代入は全ファイル中main.swift:3697-3698の2行のみ
+（grep確認済み）で、いずれも`maybeAutoRead()`（main.swift:3358〜）の本体内、かつ
+`screen.system`/`screen.phone`（image+text判定、addendum 79で`scanForInstruction`自身のテキスト
+のみの`PhoneCues.isPhone`が見逃す画面を拾うために導入された方のシグナル）が真の場合にのみ到達する。
+ところが`maybeAutoRead`の冒頭ガード（main.swift:3369）:
+```
+if Date().timeIntervalSince(promptSeenAt) < 3, !menuScreenActive { return }
+```
+は、`promptSeenAt`（`scanForInstruction`内、main.swift:4118で`promptsSeen`——
+`!promptBlocks.isEmpty`、ボタンプロンプト形状のブロックが見えた時のみ——が真の時だけ更新）が
+3秒以内に更新されていて、かつ`menuScreenActive`がまだ真でない限り、**関数全体を即return**する
+（addendum 5/10のコメント、main.swift:3362-3368の通り、ゲームプレイ中のプロンプトスキャンに
+画面OCRゲートを独占させる意図的な設計——`screenOCRInFlight`は`scanForInstruction`と
+`maybeAutoRead`共有の単一フラグ、main.swift:1066/3388/3953で確認済み）。
+つまり**同一画面上でボタンプロンプト形状のOCRブロックが見え続ける限り、3698行目へは一度も到達せず、
+`lastPhoneScreenAt`/`lastSystemScreenAt`は更新されない**。これは`PhoneCues.isPhone`がその場で
+見逃す画面（addendum 79が修正した「news article」「Instagramライクなコメント欄」のような、
+"messages"/"send"/"scroll"/"back"の文字列を持たない電話・システム画面）でだけ効く——
+`phoneNow`（main.swift:4167の`PhoneCues.isPhone(blocks)`、現在フレーム判定）が真の画面は
+`screenOwnedElsewhere`に直接ORされる（main.swift:4185）ため、この経路に依存しない。
+
+**整合性（推測含む、明記）:** この機構は「画面が実際に切り替わってから`screenOwnedElsewhere`が
+初めて真になるまで」の遅延を説明するもので、**最小3秒**（`promptSeenAt`の3秒猶予そのもの）という
+下限が、既出の中央値3.0秒とほぼ一致する点は coincidence ではなく構造的な一致の可能性が高いと判断した
+——ただし実際のログで`promptSeenAt`/`lastPhoneScreenAt`/`lastSystemScreenAt`の値を突き合わせて
+いないため確定ではなく**推測**。最大42.0秒の側は、`promptBlocks`がノイズ的に出続けて`promptSeenAt`
+が毎スキャン再延長され続けるケース、または`maybeAutoRead`自身の処理停滞（addendum 49のコメント、
+main.swift:3678-3680「eleven small Gemma calls took 45 s on the memorial page」——同じ関数内の
+別分岐での実例）と桁が合うという**状況証拠**であり、これも推測。
+
+**未解明のまま残る矛盾（正直に明記）:** 10:0x節で検討・棄却された実例1（session-CF4799BC、
+`instruction_skipped_menu`が7回連続でゲート真のまま出続けたように見える）は、本仮説(e)でも説明
+できない。(e)は「ゲートが初めて真になるまで」の遅延であり、「ゲートが真になった後も複数スキャン
+持続する」ことの説明ではない——(d)で確認した通り、一度`screenOwnedElsewhere`が真になればその
+スキャン内で即クリアされるはずだからである。実例1のログは`chip_shown`/`miss_count`フィールド
+追加（95df8c7/543fe5b）より前のものなので、7回の連続ログがその裏で「クリア→再表示のフラップ」を
+含んでいたのか、本当にクリアされないまま持続していたのかを今の手持ちログからは判別できない
+（診断セッション最新は2026-12-27 22:07のまま、新規プレイデータなし、今回も変わらず）。
+そのため本節(e)は**43組・42.0秒・3.0秒の一部を説明し得る新しい候補**として記録するに留め、
+全件を説明する確定原因としては扱わない。
+
+**今回の判断: 実装はしない。** (e)で見つかった経路は、仮に対処するなら
+「`maybeAutoRead`のaddendum 5/10猶予から`screen.phone`/`screen.system`検出だけを除外する」
+「`phoneScreenRecent`/`systemScreenRecent`に`scanForInstruction`非依存の独立した軽量検出を持たせる」
+のような、OCRゲートの奪い合いという**別の、既に意図的にチューニングされたトレードオフ領域**
+（addendum 5/10/22、ゲームプレイ中のプロンプトスキャン優先 vs メニュー/電話検出の即応性）に手を
+入れる判断になり、「ゲート真判定時は即時に消すという本来の意図の回復」という今回の作業範囲を超える
+仕様判断が要る。また実例1の矛盾が未解明のままである以上、この経路を変更しても43組のうち何組に
+効くか自体が分からない。したがって`maybeAutoRead`/`promptSeenAt`/`screenOwnedElsewhere`関連の
+コードは一切変更していない。次回判断材料: (1)新しい診断セッションで`chip_shown`/`miss_count`
+付きの`instruction_skipped_menu`/`_phone`ログを読み、実例1型のパターンが「真に持続」か「フラップ」
+かを切り分ける、(2)切り分けられたら(e)の該当分だけ`maybeAutoRead`側の猶予条件を調整するか、
+あるいは別の未発見経路を探すかを判断する。
+
+`swift build`/`swift test`は今回コード変更が無いため実行していない（直前の171 run/19 skipped/
+0 failuresから変化なしの前提）。**実画面でのフラッピング再現確認は今回も未実施。**
+
 ### 9.2 左右重複
 
 **H1（本命）**: `dedupedBlocks`（main.swift:958、コメント自体が「短い文が左右に"二枚"として割れる」というこの症状
