@@ -334,6 +334,10 @@ final class OCRWorkerClient {
     /// on 2026-11-28 showed a scan holding Vision's capacity slot).
     /// At most one sample per 10 minutes; files land in the
     /// diagnostics folder next to the session logs, newest 8 kept.
+    /// Duration 0.2s, not 1s: a hung thread's stack doesn't change
+    /// within that window, and `sample` took ~1.24s wall (measured
+    /// against this binary) for a 1s request vs. ~0.25s for 0.2s —
+    /// that full second was most of the kill-and-replace latency.
     private var lastSampleAt: CFAbsoluteTime = 0
     private func sampleHungWorkerLocked() -> Bool {
         let now = CFAbsoluteTimeGetCurrent()
@@ -349,7 +353,7 @@ final class OCRWorkerClient {
         let file = dir.appendingPathComponent("worker-sample-\(kind)-\(stamp).txt")
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
-        task.arguments = [String(pid), "1", "-file", file.path]
+        task.arguments = [String(pid), "0.2", "-file", file.path]
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
         do { try task.run() } catch { return false }
