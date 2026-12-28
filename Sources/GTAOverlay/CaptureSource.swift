@@ -1267,25 +1267,14 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             onDiagnostic?("subtitle_ocr_interval", ["interval_s": interval,
                                                     "quiet_s": quietFor])
         }
-        // Second cut (calibrated live, session C2C46433, 22:30-22:35):
-        // wake on subtitle-like edges, not on any change. Frames where
-        // OCR found text scored 13-78 (median 27); frames without text
-        // scored median 3, p90 15. At >= 10 no text frame is missed and
-        // 80 % of empty frames are skipped; a rise of 8 or more also
-        // wakes it. The 1 s ceiling keeps a floor for anything scored
-        // low. The band-change rule of the first cut woke on almost
-        // every frame in moving scenes.
+        // The stale-interval wake check that used to live here
+        // (`interval > Self.ocrPollInterval`) was unreachable: `interval`
+        // is assigned from `Self.ocrPollInterval` two lines above with
+        // nothing able to change it in between (ocrPollInterval is a
+        // `static let`), so the comparison could never be true. Removed
+        // 2026-12-28; testOCRPollIntervalIsOneFiftyMilliseconds pins the
+        // constant this relied on.
         let frameTextiness = Self.textiness(pixelBuffer)
-        if interval > Self.ocrPollInterval, capturedAt - lastSampleAt < interval {
-            // Recalibrated on dialogue (5 sessions, 23:2x): speaker-line
-            // frames scored 21-343 (none below 20), empty frames above
-            // 20 only 10.3 % of the time (33 % at the old 10).
-            guard frameTextiness >= 20 || frameTextiness - lastOCRTextiness >= 15 else { return }
-            if capturedAt - lastWakeLoggedAt > 5 {
-                lastWakeLoggedAt = capturedAt
-                onDiagnostic?("subtitle_ocr_wake", ["quiet_s": quietFor])
-            }
-        }
         lastOCRBandSignature = band
         lastOCRTextiness = frameTextiness
         lastSampleAt = capturedAt
