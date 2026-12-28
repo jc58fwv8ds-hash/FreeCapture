@@ -52,6 +52,8 @@ struct DisplaySlotState {
 final class DisplayCoordinator {
     private var slots: [DisplaySlot: DisplaySlotState] = [:]
     private var observedScreenKind: ScreenKind = .none
+    private var validationTimestamp: Date?
+    private var validationSignature: [UInt8] = []
 
     func state(for slot: DisplaySlot) -> DisplaySlotState {
         slots[slot] ?? DisplaySlotState()
@@ -139,6 +141,61 @@ final class DisplayCoordinator {
         default:
             return nil
         }
+    }
+
+    /// §13's third read-state migration: §3.2 #4 / `.validationTTL`'s
+    /// state, `lastReadingValidationAt` (main.swift:1123) and
+    /// `readingValidatedSignature` (main.swift:1134), mirrored here.
+    /// Unlike #5/#3 above, this judgment's state is not keyed by content
+    /// kind — main.swift keeps exactly one shared timestamp/signature
+    /// pair across every reading-content kind (book/phone/menu/message
+    /// card all stamp the same `lastReadingValidationAt`: 9 write sites
+    /// set it to `Date()` — main.swift:3321, 3527, 3545, 3890, 4769,
+    /// 6044, 6063, 6242, 6244 — and 2 reset it to `nil` — main.swift:1519,
+    /// 4990), so there is no per-`DisplaySlot` dimension to mirror into
+    /// here, unlike `observeShownBounds`/`observeScreenKind`. Matches
+    /// main.swift's own `didSet` (1123-1129) exactly: the signature is
+    /// only overwritten when `date` is non-nil — a reset to `nil` leaves
+    /// the previous signature in place, since main.swift's `didSet` body
+    /// is itself gated on `lastReadingValidationAt != nil`. main.swift is
+    /// not wired to call this yet (§13's step (2) note).
+    func observeValidation(at date: Date?, signature: [UInt8]) {
+        validationTimestamp = date
+        if date != nil {
+            validationSignature = signature
+        }
+    }
+
+    /// Independent calculation of §3.2 #4, equivalent to the single
+    /// call site's guard (main.swift:4952-4956, the only place this
+    /// judgment is read — re-confirmed this pass by grep, unlike §13.3's
+    /// boundsDrift count this one matches the existing doc's claim of
+    /// "1箇所"). That guard clears the reading display only when all of:
+    /// a stamp exists, more than `ttl` seconds elapsed since it, the
+    /// current signature differs from the one recorded at that stamp,
+    /// and the caller is not mid-retranslation (`isBusy`, main.swift's
+    /// `autoReadBusy`). `isStillValid` is the negation: `true` unless
+    /// every one of those holds. The signature comparison calls
+    /// `CaptureSource.signatureChanged` directly (both types live in the
+    /// same module) rather than transcribing its cell-threshold logic as
+    /// §13.3 had to for boundsDrift's inline closures — so this half of
+    /// the equivalence is exact, not just a matched copy. `ttl` defaults
+    /// to 15, the literal at main.swift:4954; tests override it to probe
+    /// the boundary without depending on wall-clock time. Does not take
+    /// a `DisplaySlot` parameter (unlike `isBoundsDriftValid`/
+    /// `isScreenKindValid`) because the judgment itself has no per-slot
+    /// dimension, per `observeValidation`'s note above — this is a
+    /// deliberate difference from the other two migrated judgments, not
+    /// an oversight. The caller-side applicability gate (main.swift's own
+    /// `readingOverlayShown || readingPanelAutoShown`) is left where it
+    /// is, same as boundsDrift/screenKind leaving their own outer gates
+    /// (menuScreenActive, etc.) at the call site.
+    func isValidationTTLValid(now: Date, ttl: TimeInterval = 15,
+                               currentSignature: [UInt8], isBusy: Bool) -> Bool {
+        guard let validated = validationTimestamp else { return true }
+        guard now.timeIntervalSince(validated) > ttl else { return true }
+        guard CaptureSource.signatureChanged(currentSignature, validationSignature) else { return true }
+        return isBusy
     }
 }
 

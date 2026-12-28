@@ -1294,3 +1294,40 @@ main.swiftの3箇所を小さなpublic関数（例:
 書き込み側（辞書への代入箇所数）の棚卸しは次回へ持ち越し。残り3判定
 （fingerprintMissCount/continuationOverlap/validationTTL）の移行は今回の
 範囲外。
+
+### 13.4 前提条件(1)の第三歩: validationTTLの読み取り状態の移行（2026-12-28（月）18:46再開）
+
+§13.1の表で残っていた`validationTTL`（§3.2 #4）を移した。
+
+**(1) 読む状態の棚卸し（再点検・file:line）**:
+
+| 状態 | file:line | 備考 |
+|---|---|---|
+| `lastReadingValidationAt`（タイムスタンプ） | main.swift:1123宣言 | `didSet`（1124-1129）が非nil代入時のみ下の行を更新 |
+| `readingValidatedSignature` | main.swift:1134宣言 | 上記`didSet`経由でのみ書き込まれる（直接代入箇所なし、grep確認済み） |
+| `CaptureSource.latestFullSignature` | main.swift参照は`screenChangedSinceReadingValidation()`（main.swift:1135-1138）経由、実体はCaptureSource.swift:323 | 外部ファイル（無改変対象）の読み取り専用参照 |
+| `autoReadBusy` | main.swift:1243宣言 | 判定自身の入力（busyなら常に有効側へ倒す） |
+| `readingOverlayShown \|\| readingPanelAutoShown` | main.swift:1060, 1252宣言 | この判定の適用可否ゲート（「表示中か」）であって判定本体の入力ではない——§13.1/13.3同様、coordinator側には移さずcall site側に残す設計判断（詳細は下記実装節） |
+| 15秒の定数 | main.swift:4954 | リテラル、個数に数えない（§13.1/13.3の閾値と同じ扱い） |
+
+**呼び出し箇所の数え直し**（前回boundsDriftで棚卸し記載が実際の箇所数と食い違っていたため、鵜呑みにせず`grep`で数え直した）: この判定がリードされる箇所は**1箇所のみ**（main.swift:4952-4991、`healthTick`内）——§8のスライス7表が既に「`healthTick`TTL(1箇所)」としていた記載は再確認の結果そのまま正しかった（boundsDriftのときのような食い違いは今回は無し）。念のため"> 15"の全出現を確認し、main.swift:4993の"> 15"は別レーン（instruction TTL、addendum 78で既に`clearInstructionLane`へ統合済み、§3.3参照）であってこの判定の対象外であることも確認した。また main.swift:4918-4923 の`screenChangedSinceReadingValidation()`呼び出しはTTLとは別の独立した消去経路（`capture.isSubtitleOCRStalled`起点、"screen_changed_during_stall"）であり、validationTTL判定の呼び出し箇所には数えない。
+
+**書き込み側（`lastReadingValidationAt`への代入）の棚卸し**（§13.3が持ち越した「書き込み箇所数」を今回は数えた）: `Date()`を代入する箇所が**9箇所**（main.swift:3321, 3527, 3545, 3890, 4769, 6044, 6063, 6242, 6244）、`nil`を代入する箇所が**2箇所**（main.swift:1519, 4990）、計11箇所。すべての代入箇所で、同じ1個の`lastReadingValidationAt`/`readingValidatedSignature`ペアを本/電話/メニュー/メッセージカードの区別なく共有しており、§3.2 #3/#5のように`DisplayContentKind`ごとに別々の値を持つ構造には**なっていない**。
+
+**(2) 実装**（`DisplayCoordinator.swift`のみ）: 新規フィールド`validationTimestamp: Date?`・`validationSignature: [UInt8]`（スロット非キー——理由は直前の段落の通り、実体が1個しかないため。§6.4の`DisplaySlotState.shownAt`/`validatedSignature`フィールドは使わなかった——あれはスロットごとの値を前提にしており、今回の実体とは形が合わない）。新規`observeValidation(at:signature:)`がmain.swiftの`didSet`と同じ規約（`date`がnilのときは`validationSignature`を更新しない）で両方を更新。新規`isValidationTTLValid(now:ttl:currentSignature:isBusy:)`がmain.swift:4952-4956のガード4条件（スタンプ有・経過>ttl・signature変化・非busy）の否定を計算し、どれか1つでも崩れれば`true`（有効のまま）を返す。signature比較は**転記せず**`CaptureSource.signatureChanged(_:_:)`（CaptureSource.swift:406、同一モジュール内でアクセス可能・`private`ではない）を直接呼んでいる——§13.3のboundsDriftでは呼び出し側のprivateクロージャが抽出不能だったため式を書き写すしかなかったが、今回はその限界が無く、signature比較部分は転記ではなく実関数呼び出しによる正確な等価性を持つ。`isValidationTTLValid`は`DisplaySlot`引数を取らない——#3/#5と違い判定自体にスロット次元が無いための意図的な違いであり、見落としではない（コード内コメントにも明記）。呼び出し元の適用可否ゲート（`readingOverlayShown || readingPanelAutoShown`）はcoordinator側に持ち込まず、call site側に残したまま——§13.1/13.3が外側のゲート（`menuScreenActive`等）をcoordinator側に持ち込まなかったのと同じ切り分け。main.swiftは今回無改変。
+
+**等価性の境界テスト**（`DisplayCoordinatorTests.swift`、4件追加）: `testValidationTTLValidMatchesInlineElapsedBoundary`が経過時間のちょうど15秒・直前(14.999)・直後(15.001)の境界を`>`（`>=`でない）演算子ごと確認、`testValidationTTLValidRespectsSignatureAndBusyGuards`がsignature不変／busyそれぞれ単独でもTTL経過後に有効を保つことを確認、`testValidationTTLValidWhenNeverStamped`がスタンプ無し（nil）は常に有効を確認、`testObserveValidationResetDoesNotClearSignature`がmain.swiftの`didSet`の非対称性（nil代入時はsignatureを更新しない）を固定。swift build／swift test: 210実行・19 skip・0失敗（同時に着地していた並行レーンのコミットbc81279が加えた分も含むため、#3時点の200からの単純な+4ではない——`git log`で確認済み）。
+
+**等価性保証の程度（正直な注記）**: signature比較部分（`CaptureSource.signatureChanged`呼び出し）は実関数を直接呼んでいるため転記ではなく正確な等価性。一方、ガード4条件の組み合わせロジック自体（経過時間・busy・適用可否の順序と短絡）は main.swiftのガード文を読んで`isValidationTTLValid`として再実装したものであり、§13.3と同種の「転記式との一致」という限界を持つ——ただし今回の対象コードはprivateクロージャではなく1つの`if`文（main.swift:4952-4991）なので、§13.3より抽出・突き合わせの元になった式は特定しやすかった。
+
+**main.swiftへの配線に必要な最小差分案**（今回は実施せず、案のみ記録。main.swiftは正確さ担当の編集権のため）:
+1. `lastReadingValidationAt`への9箇所の`Date()`代入（main.swift:3321, 3527, 3545, 3890, 4769, 6044, 6063, 6242, 6244）それぞれの直後に
+   `displayCoordinator.observeValidation(at: Date(), signature: (source as? CaptureSource)?.latestFullSignature ?? [])`
+   を追加（9箇所、#5の1箇所・#3の複数箇所よりさらに多い）。2箇所の`nil`代入（main.swift:1519, 4990）にも
+   `displayCoordinator.observeValidation(at: nil, signature: [])`を追加（9箇所と違いsignature引数は使われないため`[]`で足りる）。
+2. main.swift:4952-4956のガードの`now.timeIntervalSince(validated) > 15 && screenChangedSinceReadingValidation() && !autoReadBusy`相当を
+   `displayCoordinator.isValidationTTLValid(now: now, currentSignature: (source as? CaptureSource)?.latestFullSignature ?? [], isBusy: autoReadBusy)`
+   の否定に差し替え、line 4986のログの`coordinator:`引数もそこから取る値に変える。
+3. (1)(2)の後も`existing`側（`lastReadingValidationAt`自体や分岐・`clearReadingDisplay`呼び出し）は変更しない。
+
+**未確認事項**: 実アプリでの実画面確認は未実施（起動禁止のため）。上記の配線案(1)(2)はコード上の計画であり、main.swiftへ実際に適用・実行してのデータ突き合わせは未実施。これで§3.2の5判定のうち4判定（screenKindDebounce/boundsDrift/validationTTL、および見送りと記録済みの#5の脚注分含む）の読み取り状態移行が済み、残るは`fingerprintMissCount`（依存6、最大）と`continuationOverlap`（依存4）の2判定——次回以降の課題として残す。

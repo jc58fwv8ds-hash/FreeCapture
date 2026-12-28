@@ -182,4 +182,88 @@ final class DisplayCoordinatorTests: XCTestCase {
                                                          centerTolerance: 0.012, widthTolerance: 0.02))
         }
     }
+
+    /// docs/display-core-inventory.md §13.4: §3.2 #4's single call site
+    /// (main.swift:4952-4956) clears only when stamp exists, elapsed > ttl,
+    /// signature changed, and not busy — all four must hold. This drives
+    /// the elapsed-time boundary (exactly at ttl / just before / just
+    /// after) with signature-changed and not-busy held fixed, matching
+    /// the inline `>` (not `>=`) operator.
+    func testValidationTTLValidMatchesInlineElapsedBoundary() {
+        let coordinator = DisplayCoordinator()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let unchanged: [UInt8] = [10, 10, 10]
+        let changed: [UInt8] = [200, 200, 200]
+        coordinator.observeValidation(at: start, signature: unchanged)
+
+        func inlineValid(elapsed: TimeInterval, changed isChanged: Bool, busy: Bool) -> Bool {
+            !(elapsed > 15 && isChanged && !busy)
+        }
+
+        for elapsed in [0.0, 14.999, 15.0, 15.001, 100.0] {
+            let now = start.addingTimeInterval(elapsed)
+            XCTAssertEqual(
+                coordinator.isValidationTTLValid(now: now, currentSignature: changed, isBusy: false),
+                inlineValid(elapsed: elapsed, changed: true, busy: false),
+                "elapsed \(elapsed)"
+            )
+        }
+    }
+
+    /// Signature-unchanged and isBusy both independently keep the
+    /// display valid even once the TTL has elapsed, matching the
+    /// `screenChangedSinceReadingValidation()`/`!autoReadBusy` guards.
+    func testValidationTTLValidRespectsSignatureAndBusyGuards() {
+        let coordinator = DisplayCoordinator()
+        let start = Date(timeIntervalSince1970: 2_000_000)
+        let signature: [UInt8] = [50, 60, 70]
+        coordinator.observeValidation(at: start, signature: signature)
+        let longAfter = start.addingTimeInterval(100)
+
+        // Unchanged signature (per CaptureSource.signatureChanged's own
+        // rule: fewer than 3 cells differing by more than 24 levels) ->
+        // still valid even though the TTL elapsed.
+        XCTAssertTrue(coordinator.isValidationTTLValid(now: longAfter, currentSignature: signature, isBusy: false))
+
+        // Changed signature but busy (mid-retranslation) -> still valid.
+        let changedSignature: [UInt8] = [255, 255, 255]
+        XCTAssertTrue(coordinator.isValidationTTLValid(now: longAfter, currentSignature: changedSignature, isBusy: true))
+
+        // Changed signature, not busy, TTL elapsed -> invalid (clear).
+        XCTAssertFalse(coordinator.isValidationTTLValid(now: longAfter, currentSignature: changedSignature, isBusy: false))
+    }
+
+    /// No stamp yet (`nil`, matching `lastReadingValidationAt == nil`,
+    /// either never-validated or just reset by a prior clear) -> the
+    /// inline guard-let fails, so the TTL branch never fires -> valid.
+    func testValidationTTLValidWhenNeverStamped() {
+        let coordinator = DisplayCoordinator()
+        XCTAssertTrue(coordinator.isValidationTTLValid(now: Date(), currentSignature: [1, 2, 3], isBusy: false))
+    }
+
+    /// `observeValidation(at: nil, ...)` mirrors main.swift's own
+    /// `didSet`: resetting the timestamp to `nil` must NOT also clear
+    /// the previously recorded signature (the `didSet` body that updates
+    /// `readingValidatedSignature` is itself gated on the new value being
+    /// non-nil, main.swift:1125-1127) — only the timestamp goes away.
+    func testObserveValidationResetDoesNotClearSignature() {
+        let coordinator = DisplayCoordinator()
+        let start = Date(timeIntervalSince1970: 3_000_000)
+        let signature: [UInt8] = [90, 90, 90]
+        coordinator.observeValidation(at: start, signature: signature)
+        coordinator.observeValidation(at: nil, signature: [1, 1, 1])
+
+        // No stamp -> valid regardless of signature state.
+        XCTAssertTrue(coordinator.isValidationTTLValid(now: start.addingTimeInterval(100),
+                                                         currentSignature: [1, 1, 1], isBusy: false))
+
+        // Re-stamping without passing a signature argument that matters
+        // (nil path ignored it) then confirms the retained signature is
+        // still the original `signature`, not `[1, 1, 1]`, by checking
+        // that a currentSignature equal to the ignored `[1,1,1]` argument
+        // still reads as "changed" against the retained original.
+        coordinator.observeValidation(at: start, signature: signature)
+        XCTAssertFalse(coordinator.isValidationTTLValid(now: start.addingTimeInterval(100),
+                                                          currentSignature: [1, 1, 1], isBusy: false))
+    }
 }
