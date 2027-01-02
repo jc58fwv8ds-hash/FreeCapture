@@ -761,6 +761,12 @@ final class ScreenOCRService {
     // render context on init, and the worker-disabled path (not the
     // default) used to pay that cost on every single scan.
     private let fallback = ScreenOCR()
+    /// Test-only seam: inside `swift test`, `Bundle.main.executableURL`
+    /// resolves to the xctest runner, not the built app binary, so a
+    /// real worker can never launch through `workerClient()`. Left nil
+    /// in production, which keeps using `Bundle.main.executableURL`
+    /// exactly as before.
+    var executableURLOverrideForTesting: URL?
 
     private var enabled: Bool {
         let defaults = UserDefaults.standard
@@ -773,7 +779,9 @@ final class ScreenOCRService {
     }
 
     private func workerClient() -> OCRWorkerClient? {
-        guard enabled, let executable = Bundle.main.executableURL else { return nil }
+        guard enabled,
+              let executable = executableURLOverrideForTesting ?? Bundle.main.executableURL
+        else { return nil }
         lock.lock()
         if client == nil {
             let created = OCRWorkerClient(kind: "screen", executableURL: executable)

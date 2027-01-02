@@ -330,4 +330,126 @@ final class OCRWorkerClientTests: XCTestCase {
         XCTAssertNotNil(sample["resident_bytes"])
         XCTAssertNotNil(sample["footprint_bytes"])
     }
+
+    // MARK: - ocr_worker_footprint through the pool and the service (field merge)
+
+    private func makeFullHDFrame() -> CGImage {
+        let context = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8,
+                                bytesPerRow: 1920 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        return context.makeImage()!
+    }
+
+    /// OCRWorkerPool relays each client's onFootprintSample into its own
+    /// onEvent as `["kind": kind, "slot": index].merging(fields)`. Drives
+    /// two real workers through their warm-up recognize (which always
+    /// samples: lastFootprintLogAt starts at 0) and checks the merged
+    /// event actually reaches the pool's caller with both the slot index
+    /// and the two byte fields present — not just that the client-level
+    /// callback fired, which testRealWorkerEmitsFootprintSampleWithBothFields
+    /// already covers one level down.
+    func testPoolFootprintSampleCarriesKindAndSlotThroughMerge() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        let pool = OCRWorkerPool(kind: "subtitle", executableURL: workerBinary)
+        defer { pool.terminate() }
+        var events: [(String, [String: Any])] = []
+        let eventLock = NSLock()
+        pool.onEvent = { name, fields in
+            eventLock.lock(); events.append((name, fields)); eventLock.unlock()
+        }
+        let frame = makeFullHDFrame()
+        for _ in 0..<600 {
+            if pool.pids.allSatisfy({ $0 != nil }), (try? pool.recognize(frame)) != nil { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        eventLock.lock(); let log = events; eventLock.unlock()
+        let samples = log.filter { $0.0 == "ocr_worker_footprint" }
+        XCTAssertFalse(samples.isEmpty, "expected at least one footprint sample from warm-up")
+        for (_, fields) in samples {
+            XCTAssertEqual(fields["kind"] as? String, "subtitle")
+            XCTAssertNotNil(fields["slot"])
+            XCTAssertNotNil(fields["resident_bytes"])
+            XCTAssertNotNil(fields["footprint_bytes"])
+        }
+        let slots = Set(samples.compactMap { $0.1["slot"] as? Int })
+        XCTAssertEqual(slots, Set([0, 1]), "expected a warm-up sample from each slot, got \(slots)")
+    }
+
+    /// Worker-exchange coverage: after slot 0 is killed and replaced,
+    /// sampling must resume on the new process rather than staying
+    /// silent for that slot forever. The throttle (30 s or a 100 MB
+    /// move) lives in the same OCRWorkerClient instance across a
+    /// replacement, by design, so without shrinking the interval the
+    /// post-replacement recognize calls would be legitimately
+    /// throttled rather than missing — lowering it here isolates the
+    /// "does it resume at all" question from the unrelated throttle,
+    /// which testFootprintSampleFiresAfterInterval already covers.
+    func testPoolFootprintSampleResumesAfterWorkerIsReplaced() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        let savedInterval = OCRWorkerClient.footprintSampleInterval
+        OCRWorkerClient.footprintSampleInterval = 0.01
+        defer { OCRWorkerClient.footprintSampleInterval = savedInterval }
+        let pool = OCRWorkerPool(kind: "subtitle", executableURL: workerBinary)
+        defer { pool.terminate() }
+        var events: [(String, [String: Any])] = []
+        let eventLock = NSLock()
+        pool.onEvent = { name, fields in
+            eventLock.lock(); events.append((name, fields)); eventLock.unlock()
+        }
+        let frame = makeFullHDFrame()
+        for _ in 0..<600 {
+            if pool.pids.allSatisfy({ $0 != nil }), (try? pool.recognize(frame)) != nil { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        guard let pid0 = pool.pids[0] else { return XCTFail("no pid for slot 0") }
+        kill(pid0, SIGKILL)
+        var recovered = false
+        for _ in 0..<40 {
+            if (try? pool.recognize(frame)) != nil, let current = pool.pids[0], current != pid0 {
+                recovered = true; break
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertTrue(recovered, "slot 0 never came back after SIGKILL")
+        eventLock.lock(); let log = events; eventLock.unlock()
+        let slot0Samples = log.filter { $0.0 == "ocr_worker_footprint" && ($0.1["slot"] as? Int) == 0 }
+        XCTAssertGreaterThanOrEqual(slot0Samples.count, 2,
+            "expected a footprint sample before and after the replacement, got \(slot0Samples.count)")
+    }
+
+    /// ScreenOCRService relays the same callback into onDiagnostic as
+    /// `["kind": kind].merging(fields)`. `executableURLOverrideForTesting`
+    /// is the one code change this adds: Bundle.main.executableURL inside
+    /// `swift test` is the xctest runner, not the app binary, so the
+    /// service could never launch a real worker without it. Behavior is
+    /// unchanged when the override is nil (production never sets it).
+    func testScreenOCRServiceEmitsFootprintSampleWithKindAndFields() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        let service = ScreenOCRService()
+        service.executableURLOverrideForTesting = workerBinary
+        defer { service.terminate() }
+        var diagnostics: [(String, [String: Any])] = []
+        let diagLock = NSLock()
+        service.onDiagnostic = { name, fields in
+            diagLock.lock(); diagnostics.append((name, fields)); diagLock.unlock()
+        }
+        let context = CGContext(data: nil, width: 640, height: 360, bitsPerComponent: 8,
+                                bytesPerRow: 640 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        let frame = context.makeImage()!
+        _ = try? service.recognizeBlocks(frame)
+        diagLock.lock(); let log = diagnostics; diagLock.unlock()
+        guard let sample = log.first(where: { $0.0 == "ocr_worker_footprint" }) else {
+            return XCTFail("expected a footprint sample through the service, got \(log.map(\.0))")
+        }
+        XCTAssertEqual(sample.1["kind"] as? String, "screen")
+        XCTAssertNotNil(sample.1["resident_bytes"])
+        XCTAssertNotNil(sample.1["footprint_bytes"])
+    }
 }
