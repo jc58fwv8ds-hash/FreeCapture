@@ -4720,7 +4720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// spoken either (first version, same day 16:18).
     private var lastDenseScanFingerprint = ""
 
-    private func noteScreenScanForMenu(_ blocks: [ScreenOCR.Block], phone: Bool = false) {
+    func noteScreenScanForMenu(_ blocks: [ScreenOCR.Block], phone: Bool = false) {
         if Self.isBookScreen(blocks) { lastBookScreenAt = Date() }
         // Book takes precedence over phone, matching applyScreenRules's
         // own precedence (main.swift:~289: !book guards the phone
@@ -4742,7 +4742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         lastDenseScanFingerprint = fingerprint
     }
 
-    private func revalidateReadingChips(screenFingerprint: String) {
+    func revalidateReadingChips(screenFingerprint: String) {
         guard readingOverlayShown || readingPanelAutoShown else {
             readingMismatchCount = 0
             return

@@ -1536,6 +1536,58 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertNotNil(textResult.phoneRect, "phone: true must never ship a nil phoneRect (text cue)")
     }
 
+    /// Display-lane audit, 2027-01-02 (Sat) 21:57 JST report ("スマホの翻訳の
+    /// 点滅酷い"): live evidence in session-FF0C168A-1F6F-44F9-9451-
+    /// EF908ABC85A6.jsonl showed the same 4-block phone_plates content
+    /// displayed then `reading_auto_cleared reason=screen_changed` then
+    /// redisplayed, 11 times in 31s (12:57:13-12:57:44Z), every
+    /// `instruction_skipped_phone phone_elapsed` reading -1 throughout --
+    /// the pre-a899ac1 binary installed that day at 12:54 JST never had a
+    /// confirmed stamp to read. Traced against current HEAD: `maybeAutoRead`
+    /// (main.swift:~3498) and `scanForInstruction` (main.swift:~4186) both
+    /// feed the one shared `screenKindTracker`, on different cadences and
+    /// different signal quality (image+text vs. text-only); without
+    /// a899ac1's `noteConfirmedPhoneScreen()` keeping `phoneScreenRecent`
+    /// true, scanForInstruction's own text-only miss (no PhoneCues heading/
+    /// app-name/send+scroll-or-back on a news-article-shaped phone screen)
+    /// reaches `ScreenKindTracker`'s 2-miss confirm streak and flips
+    /// `stable` away from `.phone`, which `revalidateReadingChips`'s phone
+    /// branch then reads as "screen changed" and clears a plate whose own
+    /// content never moved. This pins that the fix holds across both call
+    /// sites together, not just `phoneScreenRecent`'s own boundary (already
+    /// covered by `testNoteConfirmedPhoneScreenMakesPhoneScreenRecentTrue`).
+    func testConfirmedPhoneScreenSurvivesATextOnlyMissOnTheOtherCallSite() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        // maybeAutoRead's own two calls (noteScreenScanForMenu(phone: true)
+        // immediately followed by noteConfirmedPhoneScreen(), main.swift:
+        // 3498/3518) -- twice, to satisfy ScreenKindTracker's confirmStreak.
+        app.noteScreenScanForMenu([], phone: true)
+        app.noteConfirmedPhoneScreen()
+        app.noteScreenScanForMenu([], phone: true)
+        app.noteConfirmedPhoneScreen()
+
+        // A phone plate is now memorized and on screen.
+        app.phoneShownKeys = ["contact:news-article"]
+        app.readingOverlayShown = true
+
+        // scanForInstruction's own faster, text-only call site, repeated
+        // several times with no new confirmation in between -- simulating
+        // a news-article/comments phone screen PhoneCues.isPhone misses on
+        // its own. It must fall back on phoneScreenRecent, same as the real
+        // call site's `PhoneCues.isPhone(blocks) || self.phoneScreenRecent`.
+        for _ in 0..<6 {
+            app.noteScreenScanForMenu([], phone: PhoneCues.isPhone([]) || app.phoneScreenRecent)
+        }
+
+        app.revalidateReadingChips(screenFingerprint: "unrelated-to-this-branch")
+
+        XCTAssertEqual(app.phoneShownKeys, ["contact:news-article"],
+                       "a confirmed phone screen must not be cleared by the other call site's text-only miss")
+    }
+
     /// §9.2: boundary for the new book-chunk cross-engine rescue
     /// (`shouldRescueWholeChunkToPlamo`) -- the mirror of the existing
     /// plamo->gemma rescue's own condition, but for a `whole: true`
