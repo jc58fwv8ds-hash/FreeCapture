@@ -6735,6 +6735,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // merged line; translated as a unit the model dropped
                 // the first label outright (live 2026-11-28 (Sat)).
                 // Resolve word by word so every label gets a slot.
+                //
+                // Addendum (2027-01-02): word-by-word loses the "this
+                // is one name" context a business-name row needs
+                // ("DOWN TOWN PAWN" -> 下 街 奴隷, pawn read as slave;
+                // the same mechanism already blamed for "Transmission"
+                // -> 放送 and "Interior" -> 屋内 in earlier addenda).
+                // Try the row whole first and only fall back to the
+                // per-word loop when wholeRowTranslationUsable finds it
+                // dropped a label -- see that function's doc comment
+                // for the live measurement behind the word-count check.
+                let wordCount = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }.count
+                if let whole = await resolveLabelTranslation(trimmed, priority: priority) {
+                    let tidy = Self.tidyLabelTranslation(
+                        source: trimmed,
+                        translation: Self.scrubEmbeddedProfanity(source: trimmed, translation: whole))
+                    if Self.wholeRowTranslationUsable(wordCount: wordCount, source: trimmed, translation: tidy),
+                       let shown = Self.readingLineOutput(source: trimmed, translation: tidy) {
+                        openUnit = nil
+                        fixed[index] = shown
+                        continue
+                    }
+                }
                 var words: [String] = []
                 for word in trimmed.components(separatedBy: .whitespaces) where !word.isEmpty {
                     if let term = Self.readingTerms[word.lowercased()] {
@@ -6851,8 +6873,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // fix). Retried here, once, against Gemma's
                 // label-shaped prompt (benchmarked 6/6 correct on this
                 // exact shape, main.swift's translateUILabel).
-                if !translation.isEmpty, Self.isStandaloneLabel(source),
-                   !PlamoTranslator.containsJapanese(translation),
+                //
+                // Addendum (2027-01-02): a row that comes back mostly
+                // in English rather than wholly untouched ("VARIANTS A
+                // REMOVE FROM TRUNK O EQUIP X EXIT" -> itself, minus
+                // one transliterated word) passed the containsJapanese
+                // check above and was shown with the leftover English
+                // intact. leftoverEnglishFragments catches this shape
+                // too (measured false-positive rate: 1/111 reading-block
+                // pairs in session FF0C168A, see that function's doc
+                // comment) without requiring isStandaloneLabel's
+                // <=3-word, no-punctuation shape.
+                if !translation.isEmpty,
+                   (Self.isStandaloneLabel(source) && !PlamoTranslator.containsJapanese(translation))
+                   || Self.hasLeftoverEnglish(source: source, translation: translation),
                    let retried = await translateUILabel(source) {
                     translation = retried
                 }
@@ -7190,7 +7224,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !isSpuriousProfanity(source: source, translation: translation),
               !translation.trimmingCharacters(in: .whitespaces).isEmpty
         else { return nil }
-        return translation
+        return restoreDroppedLeadingCount(source: source, translation: translation)
+    }
+
+    /// A leading count badge's digit ("8 Notifications", "3 Members") is
+    /// dropped outright rather than carried through (live measurement,
+    /// session FF0C168A, 2027-01-02: every occurrence of this exact shape
+    /// in one session lost the number -- "8 Notifications" -> "通知",
+    /// "3 Members" -> "メンバー" three separate times). Restored by
+    /// prefixing the source's own digits back on when neither the
+    /// half- nor full-width form of them survived in the translation.
+    static func restoreDroppedLeadingCount(source: String, translation: String) -> String {
+        guard let match = source.range(of: #"^\d+(?=\s)"#, options: .regularExpression) else {
+            return translation
+        }
+        let digits = String(source[match])
+        let fullWidth = String(digits.unicodeScalars.map { scalar -> Character in
+            Unicode.Scalar(scalar.value + 0xFEE0).map(Character.init) ?? Character(scalar)
+        })
+        guard !translation.contains(digits), !translation.contains(fullWidth) else { return translation }
+        return "\(digits) \(translation)"
+    }
+
+    /// Source words (handles and quoted literal strings excluded --
+    /// both are meant to survive untranslated by design) that reappear
+    /// verbatim in the translation: a real leftover-English fragment,
+    /// not a transliterated loanword (those are Japanese katakana, not
+    /// Latin). Short ALL-CAPS acronyms (<=4 letters: DNA, ATM, FBI) and
+    /// Title-Case words (one capital, the rest lowercase: "Flash" in
+    /// "Flash FM", "Flushers" in the faction name "No Flushers") are
+    /// excluded too -- both shapes are routinely kept on purpose as
+    /// proper nouns, while a real echoed-English miss in this game's
+    /// UI is either ALL-CAPS (matching an ALL-CAPS source row) or plain
+    /// lowercase (ordinary dropped prose). Measuring this rule against
+    /// every reading-block pair in session FF0C168A (2027-01-02) found
+    /// these two exclusions cut false positives from 6/111 lines to
+    /// 0/111 while still catching the two real misses in that same set
+    /// (an untranslated button row, and a handle-adjacent message line
+    /// that dropped "girl I" -- see [[translation_pipeline_notes]]
+    /// addendum for the handle-splitting fix for the latter).
+    static func leftoverEnglishFragments(source: String, translation: String) -> Set<String> {
+        func words(_ text: String) -> [String] {
+            var cleaned = text.replacingOccurrences(of: #"@\w+"#, with: " ", options: .regularExpression)
+            cleaned = cleaned.replacingOccurrences(of: #""[^"]*""#, with: " ", options: .regularExpression)
+            let range = NSRange(cleaned.startIndex..., in: cleaned)
+            let matches = (try? NSRegularExpression(pattern: "[A-Za-z]{3,}"))?.matches(in: cleaned, range: range) ?? []
+            return matches.compactMap { Range($0.range, in: cleaned).map { String(cleaned[$0]) } }
+                .filter { word in
+                    if word == word.uppercased(), word.count <= 4 { return false }
+                    let isTitleCase = word.first?.isUppercase == true
+                        && word.dropFirst().allSatisfy { $0.isLowercase }
+                    return !isTitleCase
+                }
+        }
+        let sourceWords = Set(words(source).map { $0.lowercased() })
+        guard !sourceWords.isEmpty else { return [] }
+        return Set(words(translation).map { $0.lowercased() }.filter { sourceWords.contains($0) })
+    }
+
+    static func hasLeftoverEnglish(source: String, translation: String) -> Bool {
+        !leftoverEnglishFragments(source: source, translation: translation).isEmpty
+    }
+
+    /// Whether a whole-row translation of an `isTokenLine` business-name
+    /// or sign row ("DOWN TOWN PAWN") is safe to show as-is instead of
+    /// falling back to the per-word loop. The per-word loop exists
+    /// because a merged row translated whole once dropped its first
+    /// label outright (the wardrobe tab row, note 0054); that exact
+    /// failure shape was reproduced live on 2027-01-02 ("OUTFITS TOPS
+    /// BOTTOMS SHOES" -> "トップス・ボトムス・シューズ", OUTFITS gone),
+    /// so a whole translation is only trusted when it still renders at
+    /// least one segment per source word -- a dropped label collapses
+    /// the segment count, which is exactly what the per-word loop is
+    /// there to avoid. This does not catch every wrong *sense* (business
+    /// names remain genuinely ambiguous to the model -- "PAWN" in
+    /// "DOWN TOWN PAWN" still came back as "パウンド"/pound rather than
+    /// "ポーン"/pawn in a live check of this exact row), only dropped
+    /// content, which is the failure mode this path was built to avoid
+    /// reintroducing.
+    static func wholeRowTranslationUsable(wordCount: Int, source: String, translation: String) -> Bool {
+        guard PlamoTranslator.containsJapanese(translation),
+              !hasLeftoverEnglish(source: source, translation: translation) else { return false }
+        let segments = translation.split(whereSeparator: { "・/／＆& 　\n".contains($0) }).filter { !$0.isEmpty }
+        return segments.count >= wordCount
     }
 
     /// A short Title-Case label without punctuation ("Photo Studio",
