@@ -1163,7 +1163,9 @@ final class PlamoTranslator {
     /// 「5時ظواهر」 with Arabic in it and was shown (supervision
     /// 2026-11-28 (Sat) 20:39). Latin (with accents), kana, kanji and
     /// full-width forms are allowed; anything else fails the line,
-    /// which sends it to the retry and repair paths.
+    /// which sends it to the retry and repair paths. A single Latin
+    /// letter stranded against kana/kanji also fails the line even
+    /// though Latin itself is allowed -- see containsStrandedLatinLetter.
     static func containsForeignScript(_ text: String) -> Bool {
         text.unicodeScalars.contains { scalar in
             // Addendum 29: U+FFFD is not alphabetic, so the check below
@@ -1185,7 +1187,38 @@ final class PlamoTranslator {
                 || (0x3000...0x30FF).contains(v) || (0x31F0...0x31FF).contains(v)
                 || (0x3400...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v)
                 || (0xFF00...0xFFEF).contains(v))
+        } || containsStrandedLatinLetter(text)
+    }
+
+    /// A single lowercase Latin letter glued to kana/kanji on either side,
+    /// with no other Latin letter next to it, is a corrupted kana rather
+    /// than real English: a live session (subtitle id 43, 2027-01-02)
+    /// rendered "くそくらえ！" as "くそくらe！". Lowercase Latin is an
+    /// allowed script on its own (café, dijo), so the scalar-by-scalar
+    /// scan above never caught this; genuine English mixed into a real
+    /// translation (unit/button letters: "2D", "X", "109D") is either
+    /// uppercase or never stranded directly against a kana/kanji
+    /// character, so this pattern matched zero of 353 other real
+    /// translations sampled from the same session.
+    static func containsStrandedLatinLetter(_ text: String) -> Bool {
+        func isJapanese(_ v: UInt32) -> Bool {
+            (0x3040...0x30FF).contains(v) || (0x3400...0x9FFF).contains(v)
         }
+        func isLowerLatin(_ v: UInt32) -> Bool { (0x61...0x7A).contains(v) }
+        let scalars = Array(text.unicodeScalars)
+        var i = 0
+        while i < scalars.count {
+            guard isLowerLatin(scalars[i].value) else { i += 1; continue }
+            var j = i
+            while j < scalars.count, isLowerLatin(scalars[j].value) { j += 1 }
+            if j - i == 1 {
+                let prevJapanese = i > 0 && isJapanese(scalars[i - 1].value)
+                let nextJapanese = j < scalars.count && isJapanese(scalars[j].value)
+                if prevJapanese || nextJapanese { return true }
+            }
+            i = j
+        }
+        return false
     }
 
     static func coversAllLines(_ translation: String, inputLines: [String]) -> Bool {

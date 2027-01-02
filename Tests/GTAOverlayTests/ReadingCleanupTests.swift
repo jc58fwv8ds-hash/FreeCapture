@@ -70,6 +70,16 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(PlamoTranslator.containsForeignScript("\u{1EA0}購入済み"))
         XCTAssertTrue(PlamoTranslator.containsForeignScript("俺はモヴィニ\u{1ECB}"))
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ブッシュワッカー（カクテル）"))
+        // Subtitle id 43, live session 2027-01-02: "くそくらえ！" came
+        // back with its final kana corrupted to a stray Latin "e".
+        XCTAssertTrue(PlamoTranslator.containsForeignScript("Locals：くそくらe！"))
+        XCTAssertFalse(PlamoTranslator.containsForeignScript("くそくらえ！"))
+        // Genuine English (unit suffixes, button letters) stays allowed:
+        // uppercase, or never directly stranded against kana/kanji.
+        XCTAssertFalse(PlamoTranslator.containsForeignScript("2D表示"))
+        XCTAssertFalse(PlamoTranslator.containsForeignScript("109Dまで行け、失せろ！"))
+        XCTAssertFalse(PlamoTranslator.containsForeignScript("プレスAで車に乗れ。"))
+        XCTAssertFalse(PlamoTranslator.containsForeignScript("削除 • ロードX"))
     }
 
     /// coversAllLines (PlamoTranslator.swift:1052) rejects an output line
