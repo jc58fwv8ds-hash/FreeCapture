@@ -115,7 +115,7 @@ final class UnnamedSpeakerLabelUnitTests: XCTestCase {
             from: "Local What you need?")
         let restored = PlamoTranslator.restoreUnnamedSpeakerLabels(
             translated: "何が要るんだ？", rawLineCount: 1, labels: labels)
-        XCTAssertEqual(restored, "Local：何が要るんだ？")
+        XCTAssertEqual(restored, "地元の人：何が要るんだ？")
     }
 
     // MARK: - hybrid: unknown role/name labels are left alone (not stripped)
@@ -156,14 +156,14 @@ final class UnnamedSpeakerLabelUnitTests: XCTestCase {
         let (_, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(from: "Local: Hey!")
         let restored = PlamoTranslator.restoreUnnamedSpeakerLabels(
             translated: "やあ！", rawLineCount: 1, labels: labels)
-        XCTAssertEqual(restored, "Local：やあ！")
+        XCTAssertEqual(restored, "地元の人：やあ！")
     }
 
     func testRestorePreservesDashPrefix() {
         let (_, labels) = PlamoTranslator.stripUnnamedSpeakerLabels(from: "- Local: Watch it!")
         let restored = PlamoTranslator.restoreUnnamedSpeakerLabels(
             translated: "気をつけろ！", rawLineCount: 1, labels: labels)
-        XCTAssertEqual(restored, "- Local：気をつけろ！")
+        XCTAssertEqual(restored, "- 地元の人：気をつけろ！")
     }
 
     func testRestoreWithLineCountMismatchGivesUpSafely() {
@@ -183,6 +183,6 @@ final class UnnamedSpeakerLabelUnitTests: XCTestCase {
             from: "Local: Hey!\nLocals: Move along.")
         let restored = PlamoTranslator.restoreUnnamedSpeakerLabels(
             translated: "やあ！\n移動しろ。", rawLineCount: 2, labels: labels)
-        XCTAssertEqual(restored, "Local：やあ！\nLocals：移動しろ。")
+        XCTAssertEqual(restored, "地元の人：やあ！\n地元の人たち：移動しろ。")
     }
 }

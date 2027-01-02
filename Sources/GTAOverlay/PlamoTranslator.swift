@@ -422,6 +422,19 @@ final class PlamoTranslator {
     /// verified broken would be speculative.
     static let genericUnnamedLabels: Set<String> = ["Local", "Locals"]
 
+    /// Japanese rendering for the generic placeholder labels themselves.
+    /// `restoreUnnamedSpeakerLabels` used to put `found.label` back
+    /// verbatim -- the English word "Local"/"Locals" -- because stripping
+    /// was only ever built to protect the dialogue after the colon from
+    /// being mistranslated or dropped (see `translate` below); nothing
+    /// translated the label text on the way back. That is a gap, not a
+    /// design choice: a *named* speaker's label does get a fixed Japanese
+    /// rendering on the way out, via `knownSpeakers`/`fixKnownSpeakers`
+    /// below -- this is the same idea applied to the two placeholder
+    /// labels. Gender-neutral ("local person"/"local people") since the
+    /// placeholder tags an unidentified NPC of either gender.
+    static let genericLabelTranslations: [String: String] = ["Local": "地元の人", "Locals": "地元の人たち"]
+
     /// "Local"/"Locals" with the colon dropped by OCR ("Local What you
     /// need? Bet I could help you out."). A frequency pass over the live
     /// diagnostic logs (2026-12-28, ~1418 detected subtitle lines) found
@@ -480,7 +493,8 @@ final class PlamoTranslator {
         var outLines = translated.components(separatedBy: "\n")
         guard outLines.count == rawLineCount else { return translated }
         for (index, found) in labels {
-            outLines[index] = found.prefix + found.label + "：" + outLines[index]
+            let label = Self.genericLabelTranslations[found.label] ?? found.label
+            outLines[index] = found.prefix + label + "：" + outLines[index]
         }
         return outLines.joined(separator: "\n")
     }
