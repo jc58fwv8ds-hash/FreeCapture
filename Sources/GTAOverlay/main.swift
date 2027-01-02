@@ -3753,7 +3753,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     }
                     if screen.phone || screen.system {
                         if screen.system { self.lastSystemScreenAt = Date() }
-                        if screen.phone { self.lastPhoneScreenAt = Date() }
+                        // screen.phone is never true here: the earlier
+                        // `if screen.phone, let phoneRect = screen.phoneRect
+                        // { ...; return }` (main.swift:~3503) already exits
+                        // whenever screen.phone is true, since
+                        // applyScreenRules's only `phone: true` return is
+                        // always paired with a non-nil phoneRect (same
+                        // invariant a899ac1 established). A direct
+                        // `lastPhoneScreenAt = Date()` write used to sit
+                        // here too, dead since that commit, left behind by
+                        // mistake; noteConfirmedPhoneScreen() is the one
+                        // real writer now.
                         self.logger.record("reading_screen_rules", fields: [
                             "phone_source": analysis.phoneRect != nil ? "image" : (screen.phone ? "text" : "none"),
                             "phone": screen.phone, "system": screen.system, "purple": analysis.purple,

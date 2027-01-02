@@ -1500,6 +1500,32 @@ final class ReadingCleanupTests: XCTestCase {
                        "the latch must expire past the 5s window, same boundary as systemScreenRecent/bookScreenRecent")
     }
 
+    /// Pins the invariant `noteConfirmedPhoneScreen`'s placement (and a
+    /// dead direct write at main.swift:~3756, removed alongside this test)
+    /// both depend on: `applyScreenRules`'s only `phone: true` return is
+    /// always paired with a non-nil `phoneRect`, whether the phone was
+    /// found by the image cue (`analysis.phoneRect`) or the text-only cue
+    /// (`PhoneCues.isPhone`/`estimatedRect`). If a future change ever broke
+    /// this, `maybeAutoRead`'s `if screen.phone, let phoneRect = screen.phoneRect
+    /// { ...; return }` branch would stop exiting for every phone screen,
+    /// silently reviving the exact dead-code shape a899ac1 already fixed once.
+    func testApplyScreenRulesNeverReturnsPhoneTrueWithNilPhoneRect() {
+        let column = [ScreenOCR.Block(text: "Messages", bounds: CGRect(x: 0.3, y: 0.8, width: 0.2, height: 0.03)),
+                      ScreenOCR.Block(text: "Hey, you coming?", bounds: CGRect(x: 0.32, y: 0.6, width: 0.2, height: 0.03))]
+
+        // Image cue: analysis finds a phone rect itself.
+        let imageRect = CGRect(x: 0.25, y: 0.5, width: 0.3, height: 0.4)
+        let imageResult = AppDelegate.applyScreenRules(column, analysis: .init(purple: false, phoneRect: imageRect))
+        XCTAssertTrue(imageResult.phone, "a block inside the image-detected rect must read as the phone")
+        XCTAssertNotNil(imageResult.phoneRect, "phone: true must never ship a nil phoneRect (image cue)")
+
+        // Text cue only: no image rect, but the "Messages" heading and a
+        // narrow text column are enough (note 2352 P0-2).
+        let textResult = AppDelegate.applyScreenRules(column, analysis: .init(purple: false, phoneRect: nil))
+        XCTAssertTrue(textResult.phone, "the Messages heading must read as the phone with no image cue")
+        XCTAssertNotNil(textResult.phoneRect, "phone: true must never ship a nil phoneRect (text cue)")
+    }
+
     /// §9.2: boundary for the new book-chunk cross-engine rescue
     /// (`shouldRescueWholeChunkToPlamo`) -- the mirror of the existing
     /// plamo->gemma rescue's own condition, but for a `whole: true`
