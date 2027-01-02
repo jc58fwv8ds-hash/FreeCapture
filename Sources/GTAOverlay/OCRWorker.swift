@@ -458,6 +458,22 @@ final class OCRWorkerClient {
         return (Int64(info.ri_resident_size), Int64(info.ri_phys_footprint))
     }
 
+    /// Test seam: the recycle/sample decision below always goes through
+    /// this, so a test can force a runaway (or a failed) reading without
+    /// actually growing a worker's footprint past 1.5 GB.
+    static var usageOverride: ((pid_t) -> (resident: Int64, footprint: Int64)?)?
+    private static func currentUsage(of pid: pid_t) -> (resident: Int64, footprint: Int64)? {
+        usageOverride?(pid) ?? rusage(of: pid)
+    }
+
+    /// Pure decision behind the addendum 24 backstop, split out so it
+    /// can be unit-tested with synthetic readings: a nil reading (the
+    /// rusage call failed) must never be mistaken for a runaway.
+    static func shouldRecycleForFootprint(_ usage: (resident: Int64, footprint: Int64)?) -> Bool {
+        guard let usage else { return false }
+        return usage.footprint > recycleFootprintBytes
+    }
+
     /// Thinning for `onFootprintSample` (investigation into the
     /// resident-vs-footprint gap: a live worker showed 2.5 GB
     /// resident against an 80 MB footprint, see the backstop's note
@@ -580,8 +596,8 @@ final class OCRWorkerClient {
         // it does not spend the replacement budget, and the next
         // request simply launches a fresh worker.
         if op == .recognize, let process, process.isRunning {
-            let usage = Self.rusage(of: process.processIdentifier)
-            if let usage, usage.footprint > Self.recycleFootprintBytes {
+            let usage = Self.currentUsage(of: process.processIdentifier)
+            if Self.shouldRecycleForFootprint(usage), let usage {
                 onRestart?(kind, "rss_recycle \(usage.footprint / 1_000_000)MB")
                 killLocked()
             } else {

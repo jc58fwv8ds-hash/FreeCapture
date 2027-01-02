@@ -331,6 +331,89 @@ final class OCRWorkerClientTests: XCTestCase {
         XCTAssertNotNil(sample["footprint_bytes"])
     }
 
+    // MARK: - addendum 24 recycle backstop (pure decision + firing path)
+
+    /// A footprint past the ceiling must recycle...
+    func testShouldRecycleForFootprintFiresPastCeiling() {
+        XCTAssertTrue(OCRWorkerClient.shouldRecycleForFootprint(
+            (resident: 2_000_000_000, footprint: OCRWorkerClient.recycleFootprintBytes + 1)))
+    }
+
+    /// ...must not fire at or under it...
+    func testShouldRecycleForFootprintDoesNotFireAtOrUnderCeiling() {
+        XCTAssertFalse(OCRWorkerClient.shouldRecycleForFootprint(
+            (resident: 2_000_000_000, footprint: OCRWorkerClient.recycleFootprintBytes)))
+    }
+
+    /// ...and a nil reading (the rusage call itself failed) must never be
+    /// mistaken for a runaway and recycle a perfectly healthy worker.
+    func testShouldRecycleForFootprintDoesNotFireOnNilReading() {
+        XCTAssertFalse(OCRWorkerClient.shouldRecycleForFootprint(nil))
+    }
+
+    /// End-to-end through a real worker and the actual `send()` firing
+    /// path, with only the rusage reading substituted (growing a real
+    /// worker past 1.5 GB would be slow and flaky): a forced-high
+    /// reading must recycle without spending the replacement budget
+    /// (design 3.3's "planned maintenance, not a failure"), and the
+    /// very next request must still launch a fresh worker rather than
+    /// being refused.
+    func testFootprintRecycleFiresWithoutSpendingBudgetAndNextRequestLaunchesFresh() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        let client = OCRWorkerClient(kind: "subtitle", executableURL: workerBinary)
+        defer { OCRWorkerClient.usageOverride = nil; client.terminate() }
+        var reasons: [String] = []
+        client.onRestart = { _, reason in reasons.append(reason) }
+
+        let first = try client.send(op: .ping, image: nil, timeout: 10)
+        let firstPID = first["pid"] as? Int
+
+        let context = CGContext(data: nil, width: 640, height: 360, bitsPerComponent: 8,
+                                bytesPerRow: 640 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        let frame = context.makeImage()!
+        OCRWorkerClient.usageOverride = { _ in
+            (resident: OCRWorkerClient.recycleFootprintBytes * 2,
+             footprint: OCRWorkerClient.recycleFootprintBytes * 2)
+        }
+        _ = try client.send(op: .recognize, image: frame, timeout: 20)
+        XCTAssertTrue(reasons.contains { $0.hasPrefix("rss_recycle") }, "reasons: \(reasons)")
+        XCTAssertEqual(client.restarts, 0, "a planned recycle must not spend the replacement budget")
+        XCTAssertFalse(client.budgetExhausted)
+
+        OCRWorkerClient.usageOverride = nil
+        let after = try client.send(op: .ping, image: nil, timeout: 10)
+        XCTAssertEqual(after["status"] as? String, "ok")
+        XCTAssertNotEqual(after["pid"] as? Int, firstPID, "expected a fresh worker after the recycle")
+    }
+
+    /// A failed rusage reading (nil) during a live recognize must not be
+    /// mistaken for a runaway and recycle a perfectly healthy worker.
+    func testNilUsageReadingDuringRecognizeDoesNotMisfireRecycle() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        let client = OCRWorkerClient(kind: "subtitle", executableURL: workerBinary)
+        defer { OCRWorkerClient.usageOverride = nil; client.terminate() }
+        var reasons: [String] = []
+        client.onRestart = { _, reason in reasons.append(reason) }
+
+        let first = try client.send(op: .ping, image: nil, timeout: 10)
+        let firstPID = first["pid"] as? Int
+
+        let context = CGContext(data: nil, width: 640, height: 360, bitsPerComponent: 8,
+                                bytesPerRow: 640 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        let frame = context.makeImage()!
+        OCRWorkerClient.usageOverride = { _ in nil }
+        let second = try client.send(op: .recognize, image: frame, timeout: 20)
+
+        XCTAssertFalse(reasons.contains { $0.hasPrefix("rss_recycle") }, "reasons: \(reasons)")
+        XCTAssertEqual(second["pid"] as? Int, firstPID, "a nil reading must not recycle a live worker")
+    }
+
     // MARK: - ocr_worker_footprint through the pool and the service (field merge)
 
     private func makeFullHDFrame() -> CGImage {
