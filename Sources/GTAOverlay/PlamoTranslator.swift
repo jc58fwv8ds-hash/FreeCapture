@@ -433,7 +433,7 @@ final class PlamoTranslator {
     /// below -- this is the same idea applied to the two placeholder
     /// labels. Gender-neutral ("local person"/"local people") since the
     /// placeholder tags an unidentified NPC of either gender.
-    static let genericLabelTranslations: [String: String] = ["Local": "地元の人", "Locals": "地元の人たち"]
+    static let genericLabelTranslations: [String: String] = ["Local": "地元民", "Locals": "地元民たち"]
 
     /// "Local"/"Locals" with the colon dropped by OCR ("Local What you
     /// need? Bet I could help you out."). A frequency pass over the live
@@ -700,11 +700,41 @@ final class PlamoTranslator {
     /// noise stripped. Throws `untranslatedOutput` when Plamo answered but
     /// produced nothing usable; transport errors propagate unchanged.
     private func translateLineWithFallback(_ line: String, maxTokens: Int) async throws -> String {
-        if let value = try await attemptLine(line, maxTokens: maxTokens) { return value }
+        if let value = try await attemptLine(line, maxTokens: maxTokens) {
+            // A line that is really several sentences run together
+            // ("Missed call. Was asleep. You good?") sometimes comes back
+            // as a word-by-word gloss instead of a translation -- three
+            // short fragments stitched with ／ and no sentence-ending
+            // punctuation anywhere ("ミス／だった／お前", session
+            // F05742D0, 2026-12-29). `coversAllLines` still passes this:
+            // it is real, foreign-script-free Japanese, just not a
+            // translation of the line as a whole. Re-run it one sentence
+            // at a time instead of showing the fragments.
+            if Self.splitSentences(line).count > 1, Self.looksFragmented(value),
+               let repaired = try await translateBySentences(line, maxTokens: maxTokens) {
+                onDiagnostic?("translation_fragmented_repaired", ["text": line, "fragments": value])
+                return repaired
+            }
+            return value
+        }
         let cleaned = Self.cleanedForRetry(line)
         if cleaned != line, cleaned.count >= 3,
            let value = try await attemptLine(cleaned, maxTokens: maxTokens) { return value }
         throw TranslationError.untranslatedOutput
+    }
+
+    /// True when a translation of a multi-sentence line looks like a
+    /// word-by-word dump rather than real sentences: it is stitched with
+    /// a slash the model never puts between whole clauses, and contains
+    /// none of the three sentence-ending marks (。！？) a multi-sentence
+    /// Japanese translation otherwise always has at least one of. Both
+    /// conditions are required so a legitimate slash-joined synonym list
+    /// mid-sentence (slang.json's drug-name entries, e.g.
+    /// 「パーコセット（鎮痛薬）／オキシコドン。」) is not mistaken for this --
+    /// that case still ends in one of 。！？.
+    static func looksFragmented(_ translation: String) -> Bool {
+        guard translation.contains("／") else { return false }
+        return !translation.contains(where: "。！？".contains)
     }
 
     private func attemptLine(_ line: String, maxTokens: Int) async throws -> String? {
