@@ -57,6 +57,9 @@ final class DisplayCoordinator {
     private var continuationShownTexts: Set<String> = []
     private var continuationOverlayShown = false
     private var continuationPanelAutoShown = false
+    private var fingerprintReadingShown: String = ""
+    private var fingerprintAutoReadShown: String = ""
+    private var fingerprintMissCounter: Int = 0
 
     func state(for slot: DisplaySlot) -> DisplaySlotState {
         slots[slot] ?? DisplaySlotState()
@@ -249,6 +252,84 @@ final class DisplayCoordinator {
             return true
         }
         return false
+    }
+
+    /// §13's fifth and final read-state migration: §3.2 #1 /
+    /// `.fingerprintMissCount`'s own inputs. Re-reading `revalidateReadingChips`
+    /// directly (main.swift:4791-4821, the generic path reached only after the
+    /// plateTrackRef/bookReader/phoneShownKeys short-circuits above it have all
+    /// fallen through) found only three persisted inputs: `readingShownFingerprint`
+    /// (main.swift:4605), `autoReadShownFingerprint` (main.swift:1247), and the
+    /// miss counter itself, `readingMismatchCount` (main.swift:4617) — not six.
+    /// §13.1's table also listed `bookReader?.isVisible`, `phoneShownKeys` and
+    /// `screenKindTracker.stable` as dependencies of this judgment; re-checking
+    /// against the code found that table wrong in the same way §13.5 found it
+    /// wrong for `continuationOverlap` (docs §13.5's own errata table): those
+    /// three are read by the *earlier* short-circuit branches (lines 4739-4754,
+    /// 4775-4790) that return before the generic path is ever reached — they
+    /// gate whether this judgment runs at all (and already belong to
+    /// `screenKindDebounce`, migrated in §13.1), not inputs the judgment itself
+    /// reads once running, the same distinction §13.4 drew for validationTTL's
+    /// `readingOverlayShown || readingPanelAutoShown` gate. See
+    /// docs/display-core-inventory.md §13.6 for the corrected dependency table.
+    func observeReadingFingerprint(readingShown: String, autoReadShown: String) {
+        fingerprintReadingShown = readingShown
+        fingerprintAutoReadShown = autoReadShown
+    }
+
+    /// Independent calculation of §3.2 #1's generic path, equivalent to
+    /// main.swift:4791-4821. `current` is the candidate screen's fingerprint
+    /// (computed fresh each scan, so — like boundsDrift's `candidate` — it is
+    /// not persisted state and is taken as a parameter, not mirrored).
+    /// Resolves `shown` with the same non-empty-preference as main.swift:4792
+    /// (`readingShownFingerprint` wins over `autoReadShownFingerprint` when
+    /// both are set). Returns `nil` when the resolved `shown` is empty: at
+    /// that point main.swift's own `guard !shown.isEmpty else { return }`
+    /// (4794) exits `revalidateReadingChips` before either log statement
+    /// fires, so there is no verdict to be equivalent to — this is a
+    /// different reason for `nil` than `isScreenKindValid`/`isBoundsDriftValid`
+    /// returning it ("this judgment never applies to this slot"); here it
+    /// means "this judgment has not yet been given enough state to apply."
+    /// Otherwise mutates `fingerprintMissCounter` exactly as
+    /// `readingMismatchCount` is mutated inline: a retained fingerprint
+    /// (`fingerprintRetained`, transcribed below since the original is
+    /// `private` to `AppDelegate` and so not callable from this file —
+    /// the same limitation §13.3 hit for boundsDrift's inline closures, not
+    /// validationTTL/continuationOverlap's exact-call privilege) resets the
+    /// counter to 0 and returns `true`; a miss increments it and returns
+    /// `true` unless the increment reaches `missThreshold` (14, the literal
+    /// at main.swift:4815, not counted as a dependency per §13.1-13.5's own
+    /// convention), in which case the counter resets to 0 and `false` is
+    /// returned. Misses 1-13 produce no log call in main.swift either (the
+    /// `guard readingMismatchCount >= 14 else { return }` at 4815 exits
+    /// silently); `true` here is the correct equivalent regardless, since
+    /// the display remains shown in that range.
+    func isFingerprintMissCountValid(current: String, missThreshold: Int = 14) -> Bool? {
+        let shown = !fingerprintReadingShown.isEmpty ? fingerprintReadingShown : fingerprintAutoReadShown
+        guard !shown.isEmpty else { return nil }
+        if DisplayCoordinator.fingerprintRetained(current, shown: shown) {
+            fingerprintMissCounter = 0
+            return true
+        }
+        fingerprintMissCounter += 1
+        guard fingerprintMissCounter >= missThreshold else { return true }
+        fingerprintMissCounter = 0
+        return false
+    }
+
+    /// Transcribed from main.swift:5421-5429 (`AppDelegate.fingerprintRetained`,
+    /// `private static`, hence not directly callable here) rather than called
+    /// directly — see `isFingerprintMissCountValid`'s doc comment. Kept as its
+    /// own function, not inlined, so the boundary tests can exercise it the
+    /// same way `inlineValid` closures exercise the boundsDrift transcription.
+    private static func fingerprintRetained(_ current: String, shown: String) -> Bool {
+        guard !current.isEmpty, !shown.isEmpty else { return false }
+        if current == shown { return true }
+        let currentLines = Set(current.components(separatedBy: "\n"))
+        let shownLines = Set(shown.components(separatedBy: "\n"))
+        guard !shownLines.isEmpty else { return false }
+        let shared = shownLines.intersection(currentLines).count
+        return Double(shared) / Double(shownLines.count) >= 0.5
     }
 }
 

@@ -374,4 +374,97 @@ final class DisplayCoordinatorTests: XCTestCase {
         // too, and growth-hold's suppression no longer fires either way.
         XCTAssertTrue(unseenBookCoordinator.isContinuationOverlapValid(texts: shown, isBookScreen: true, bookReaderVisible: true))
     }
+
+    /// docs/display-core-inventory.md §13.6: §3.2 #1's generic fingerprint
+    /// path (main.swift:4791-4821) — a retained fingerprint (overlap
+    /// coefficient against the shown lines >= 0.5, matching `fingerprintRetained`)
+    /// resets the miss counter and stays valid.
+    func testFingerprintMissCountValidWhenRetained() {
+        let coordinator = DisplayCoordinator()
+        coordinator.observeReadingFingerprint(readingShown: "a\nb\nc\nd", autoReadShown: "")
+
+        // Exactly at the 0.5 overlap bar (2 of 4 shown lines retained): valid.
+        XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: "a\nb\nx\ny"), true)
+        // Below the bar (1 of 4): still valid on its own (not yet 14 misses),
+        // but this is now consuming the miss budget.
+        XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: "a\nx\ny\nz"), true)
+    }
+
+    /// `readingMismatchCount`'s 14-consecutive-miss threshold
+    /// (main.swift:4803,4815-4816): the 13th straight miss must still read
+    /// valid (main.swift's own guard exits silently without clearing), the
+    /// 14th must flip to invalid and reset the counter, and the 15th miss
+    /// after that reset starts a fresh count rather than clearing again
+    /// immediately.
+    func testFingerprintMissCountValidThresholdBoundary() {
+        let coordinator = DisplayCoordinator()
+        coordinator.observeReadingFingerprint(readingShown: "a\nb", autoReadShown: "")
+        let miss = "z" // shares nothing with "a\nb" -> always a miss
+
+        for n in 1...13 {
+            XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: miss), true, "miss #\(n)")
+        }
+        // 14th consecutive miss: invalid, counter resets.
+        XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: miss), false, "miss #14")
+        // Counter restarted at 0 -> the very next miss is only #1 again, not
+        // an immediate re-clear.
+        XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: miss), true, "miss #1 after reset")
+    }
+
+    /// A hit partway through a miss streak resets the counter just like
+    /// main.swift:4800 does, so a streak of 13 misses followed by a hit does
+    /// not carry over into the next miss streak reaching 14 after only one
+    /// more miss.
+    func testFingerprintMissCountValidHitResetsStreak() {
+        let coordinator = DisplayCoordinator()
+        coordinator.observeReadingFingerprint(readingShown: "a\nb\nc\nd", autoReadShown: "")
+        let hit = "a\nb\nx\ny" // overlap 2/4 = 0.5: at the retained bar
+        let miss = "z"
+
+        for _ in 1...13 {
+            XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: miss), true)
+        }
+        XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: hit), true) // resets counter
+        for n in 1...13 {
+            XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: miss), true, "post-hit miss #\(n)")
+        }
+        XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: miss), false, "post-hit miss #14")
+    }
+
+    /// `autoReadShownFingerprint` is only consulted when
+    /// `readingShownFingerprint` is empty (main.swift:4792's `!shown.isEmpty
+    /// ? shown : autoReadShownFingerprint`), and when both are empty the
+    /// judgment never applies (main.swift's own `guard !shown.isEmpty else
+    /// { return }` at 4794 exits before any verdict is produced) — `nil`
+    /// marks that, distinct from the slot-based `nil` of
+    /// `isScreenKindValid`/`isBoundsDriftValid`.
+    func testFingerprintMissCountPrefersReadingShownAndNilWhenBothEmpty() {
+        let coordinator = DisplayCoordinator()
+        XCTAssertNil(coordinator.isFingerprintMissCountValid(current: "anything"))
+
+        coordinator.observeReadingFingerprint(readingShown: "", autoReadShown: "p\nq")
+        XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: "p\nq"), true)
+
+        let preferCoordinator = DisplayCoordinator()
+        preferCoordinator.observeReadingFingerprint(readingShown: "a\nb", autoReadShown: "p\nq")
+        // readingShownFingerprint ("a\nb") wins even though current matches
+        // autoReadShownFingerprint ("p\nq") exactly.
+        XCTAssertEqual(preferCoordinator.isFingerprintMissCountValid(current: "p\nq"), true)
+        // The preference check above already consumed miss #1; 12 more here
+        // brings the streak to 13 before the final call below is the 14th.
+        for _ in 1...12 {
+            _ = preferCoordinator.isFingerprintMissCountValid(current: "p\nq")
+        }
+        XCTAssertEqual(preferCoordinator.isFingerprintMissCountValid(current: "p\nq"), false)
+    }
+
+    /// An identical current/shown fingerprint is retained even when both
+    /// happen to be a single line (main.swift:5423's `current == shown`
+    /// short-circuit, taken before the line-set overlap math that would
+    /// otherwise divide by the line count).
+    func testFingerprintMissCountValidExactMatchShortCircuit() {
+        let coordinator = DisplayCoordinator()
+        coordinator.observeReadingFingerprint(readingShown: "solo-line", autoReadShown: "")
+        XCTAssertEqual(coordinator.isFingerprintMissCountValid(current: "solo-line"), true)
+    }
 }
