@@ -402,6 +402,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Each message's translation, kept so a re-check never changes it.
     private var phoneMemory: [String: String] = [:]
     var phoneShownKeys: [String] = []
+    /// Speed pass (2027-01-02): consecutive reconcilePhone scans in a row
+    /// that found the known-message bounds drifted past the noise bar with
+    /// no genuinely new content (see reconcilePhone's use below). A single
+    /// noisy OCR bounding box no longer forces a relayout+redraw by itself;
+    /// reset to 0 every time a scan finds no drift, or finds real new
+    /// content instead.
+    var phoneDriftStreak = 0
     /// When a button prompt was last seen (addendum 5).
     private var promptSeenAt: Date = .distantPast
     private var instructionTick = 0
@@ -1240,6 +1247,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var corpusWritesSinceSync = 0
     private var corpusLastSyncAt = Date.distantPast
     private var autoReadTimer: Timer?
+    /// Drift guard for the literal at the autoReadTimer call site below
+    /// (same pattern as CaptureSource.ocrPollInterval) -- see that call
+    /// site's comment for why this is 0.5s, not the previous 2.0s.
+    static let autoReadTimerInterval: TimeInterval = 0.5
     private var autoReadBusy = false
     var lastAutoReadFingerprint = ""
     private var autoReadBusySince: Date?
@@ -1851,7 +1862,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         source.setJapaneseOCR(collectionMode)
         autoReadTimer?.invalidate()
-        autoReadTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) {
+        // Speed pass (2027-01-02): this was 2.0s, which silently capped
+        // every cadence maybeAutoRead's own inner gate (lastAutoReadAttemptAt,
+        // ~line 3446) tries to run at -- including the phone's intended 1.0s
+        // fast path (addendum 6), which could never fire faster than this
+        // outer tick regardless of its own threshold. 0.5s matches
+        // instructionTimer's own tick rate just below; the inner gate still
+        // enforces the real 1.0s/2.5s minimum spacing before any OCR is
+        // dispatched, so this only lets that existing throttle actually
+        // reach its own intended cadence instead of being rounded up to the
+        // next 2-second boundary. Measured live (session-3762CCB0,
+        // 2027-01-02): phone_plates content repeating unchanged every ~2s
+        // for 30+s, and reading_auto_check itself never firing faster than
+        // 2s even while phoneScreenRecent was true throughout.
+        autoReadTimer = Timer.scheduledTimer(withTimeInterval: Self.autoReadTimerInterval, repeats: true) {
             [weak self] _ in self?.maybeAutoRead()
         }
         instructionTimer?.invalidate()
@@ -3390,19 +3414,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if Date().timeIntervalSince(promptSeenAt) < 3, !menuScreenActive {
             // §9.1 diagnostic (display-lane audit, flapping-hypothesis
             // candidate e, d7019c5): this early return is the only
-            // thing standing between this 2s tick (autoReadTimer) and
-            // the OCR pass below that refreshes lastSystemScreenAt/
-            // lastPhoneScreenAt (3697-3698 as of d7019c5) — while
-            // promptSeenAt keeps resetting, those two stamps can go
-            // stale without the code that would refresh them ever
-            // running. Logging their elapsed time here, alongside the
-            // return, lets a future log readthrough line this run of
-            // returns up against a stale-looking systemScreenRecent/
-            // phoneScreenRecent read at instruction_skipped_menu,
-            // instruction_skipped_phone or instruction_lane_cleared.
-            // Bounded at 1 record per autoReadTimer tick (0.5/s max,
-            // never tighter). No behavior change: the return itself
-            // is unchanged.
+            // thing standing between this autoReadTimer tick (0.5s as
+            // of the 2027-01-02 speed pass, was 2.0s) and the OCR pass
+            // below that refreshes lastSystemScreenAt/lastPhoneScreenAt
+            // (3697-3698 as of d7019c5) — while promptSeenAt keeps
+            // resetting, those two stamps can go stale without the code
+            // that would refresh them ever running. Logging their
+            // elapsed time here, alongside the return, lets a future
+            // log readthrough line this run of returns up against a
+            // stale-looking systemScreenRecent/phoneScreenRecent read
+            // at instruction_skipped_menu, instruction_skipped_phone
+            // or instruction_lane_cleared. Bounded at 1 record per
+            // autoReadTimer tick (2/s max now, never tighter). No
+            // behavior change: the return itself is unchanged.
             let now = Date()
             logger.record("auto_read_deferred_by_prompt",
                           fields: ["prompt_elapsed": now.timeIntervalSince(promptSeenAt),
@@ -3519,6 +3543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.reconcilePhone(Self.readableBlocks(blocks, phone: true), phone: phoneRect, frame: frame)
                     return
                 }
+                self.noteUnconfirmedPhoneScreen()
                 // Same screen by its words (note 2259): the fingerprint
                 // includes block positions, and a pause menu whose
                 // selection or numbers shift slightly read as a new
@@ -4676,6 +4701,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// (session C6C784D5, 2026-12-03 (Thu)).
     var lastPhoneScreenAt: Date = .distantPast
     var phoneScreenRecent: Bool { Date().timeIntervalSince(lastPhoneScreenAt) < 5 }
+    /// Speed pass (2027-01-02): consecutive maybeAutoRead scans in a row
+    /// whose own rich (image+text) screen.phone check came back false while
+    /// the latch above was still covering for it. The 5s latch exists so a
+    /// momentary miss of scanForInstruction's weaker text-only heuristic
+    /// (addendum 79) doesn't flip screenKindTracker away from .phone while
+    /// the phone is still genuinely up — but it decays on a flat clock
+    /// regardless of whether the phone was actually closed seconds ago,
+    /// which is what "残留" (the display outliving a real phone-close) was
+    /// traced to: the richer per-scan signal already knows the phone is
+    /// gone, yet phoneScreenRecent (and the instruction-lane's OR'd read of
+    /// it) still reports true for up to 5 more seconds regardless. Two
+    /// agreeing misses from maybeAutoRead's own stronger signal (same
+    /// 2-confirm bar as ScreenKindTracker/phoneDriftStreak above, not a new
+    /// threshold) end the latch immediately instead of waiting it out.
+    private var phoneMissStreak = 0
     /// The only writer of `lastPhoneScreenAt`: called from maybeAutoRead's
     /// `if screen.phone, let phoneRect = screen.phoneRect { ...; return }`
     /// branch, where screen.phone was independently (image+text) confirmed
@@ -4685,6 +4725,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// make the latch re-arm itself forever once triggered once.
     func noteConfirmedPhoneScreen() {
         lastPhoneScreenAt = Date()
+        phoneMissStreak = 0
+    }
+    /// Speed pass (2027-01-02): called from maybeAutoRead's non-phone
+    /// branch (the rich scan just confirmed this frame is NOT a phone
+    /// screen) to end the phoneScreenRecent latch early once that happens
+    /// twice in a row, instead of always waiting out the full 5s decay —
+    /// see phoneMissStreak's doc comment for why two agreeing misses, not
+    /// one, is the bar. A no-op once the latch is already cold.
+    func noteUnconfirmedPhoneScreen() {
+        guard lastPhoneScreenAt != .distantPast else { return }
+        phoneMissStreak += 1
+        guard phoneMissStreak >= 2 else { return }
+        lastPhoneScreenAt = .distantPast
+        phoneMissStreak = 0
     }
     /// Addendum 47: the same memory for book pages. The memorial
     /// plaque panel's text was chipped by the instruction path and
@@ -4867,6 +4921,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // phone is still up (addendum 10).
         phoneShownKeys = []
         phoneShownBounds = [:]
+        phoneDriftStreak = 0
         if readingPanelAutoShown {
             readingPanel?.orderOut(nil)
             readingPanelAutoShown = false
@@ -5698,11 +5753,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             logger.record("gemma_gate_wait", fields: ["ms": waitMs, "chars": text.count])
             return try? await translator.translate(text, maxTokens: maxTokens, whole: true, retry: retry)
         }
-        guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
+        guard await acquireTranslationSlot(priority: priority, timeout: 30) else {
             return nil
         }
-        defer { translationScheduler.release() }
+        defer { releaseTranslationSlot() }
         return try? await translator.translate(text, maxTokens: maxTokens, retry: retry)
+    }
+
+    /// Speed pass (2027-01-02): a single (non-`whole`) reading-block
+    /// translation used to always take `translationScheduler` -- the real
+    /// single-slot Plamo llama-server's own serialization gate -- even when
+    /// `ReadingPrompt`'s resolved engine for this call is Gemma (any block
+    /// >=80 chars or book/poster text, `translateReadingBlock`'s `prompt`
+    /// computation a few hundred lines up). Live measurement
+    /// (session-3762CCB0, 2027-01-02): a 115-char Gemma call took 6823ms
+    /// and a 360-char one took 12063ms end to end, both of them holding
+    /// this slot the whole time. Since the scheduler has no preemption,
+    /// any subtitle/instruction request arriving during that window --
+    /// both higher priority -- had to wait out the entire Gemma generation
+    /// with no way to cut in, defeating the priority ordering entirely
+    /// whenever a slow Gemma call already held the slot. `gemmaBookGate`
+    /// (addendum 54) already exists for exactly this -- its own N-slot
+    /// concurrency, sized/throttled independently by memory pressure --
+    /// but was wired only to `whole: true` (merged book/poster chunks),
+    /// never to this single-block path, even though the underlying model
+    /// call is the same Gemma server either way. Routes by the task-local
+    /// `PlamoTranslator.readingPrompt.engine` that's already the
+    /// authoritative answer to "which engine will this call actually use"
+    /// (set by the caller before reaching here; `PlamoTranslator.
+    /// requestTranslation` reads the exact same task-local to decide).
+    /// The rare in-call Gemma-validation-failure fallback to Plamo inside
+    /// `requestTranslation` still reaches the real single-slot server
+    /// without going through `translationScheduler` either way -- the same
+    /// accepted, already-shipped tradeoff `gatedTranslate`'s `whole: true`
+    /// branch above documents, just no longer scoped to whole chunks only.
+    /// Extracted so the routing decision can be asserted on its own
+    /// (same idiom as shouldRescueWholeChunkToPlamo/
+    /// shouldUseCachedReadingBlock above) without a real gate/network
+    /// round trip: true means this call takes gemmaBookGate, false means
+    /// it takes translationScheduler's single real Plamo slot.
+    static func translationSlotUsesGemmaGate(engine: ReadingPrompt.Engine?) -> Bool {
+        engine == .gemma
+    }
+
+    private func acquireTranslationSlot(priority: TranslationScheduler.Priority, timeout: TimeInterval?) async -> Bool {
+        if Self.translationSlotUsesGemmaGate(engine: PlamoTranslator.readingPrompt?.engine) {
+            await gemmaBookGate.acquire()
+            return true
+        }
+        return await translationScheduler.acquire(priority: priority, timeout: timeout)
+    }
+
+    private func releaseTranslationSlot() {
+        if Self.translationSlotUsesGemmaGate(engine: PlamoTranslator.readingPrompt?.engine) {
+            Task { await gemmaBookGate.release() }
+        } else {
+            translationScheduler.release()
+        }
     }
 
     /// Addendum 55: a bare UI label (ZOOM, ROTATE, FLIP, PUT BACK, ...)
@@ -5775,6 +5882,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// translator at all (same reasoning as shouldRescueWholeChunkToPlamo).
     static func shouldUseCachedReadingBlock(retryFailed: Bool, cachedIsEmpty: Bool) -> Bool {
         !(retryFailed && cachedIsEmpty)
+    }
+
+    /// Speed pass (2027-01-02): whether reconcilePhone should actually pay
+    /// for a relayout+redraw given this scan's own drift-check result and
+    /// the streak of drifted scans seen so far (phoneDriftStreak), and what
+    /// the streak should become next. `drifted: false` always resets the
+    /// streak and never redraws (the display already matches). `drifted:
+    /// true` only redraws once it has been seen twice in a row -- a single
+    /// noisy OCR bounding box flip is held, not redrawn -- matching the
+    /// same 2-confirm bar ScreenKindTracker already uses. Extracted so the
+    /// bar itself can be asserted without a real OCR/translate round trip
+    /// (same reasoning as shouldRescueWholeChunkToPlamo above).
+    static func shouldRedrawForPhoneDrift(drifted: Bool, streak: Int) -> (redraw: Bool, newStreak: Int) {
+        guard drifted else { return (false, 0) }
+        let next = streak + 1
+        guard next >= 2 else { return (false, next) }
+        return (true, 0)
     }
 
     /// Translates one reading-mode block at the given scheduler
@@ -6137,6 +6261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 "coordinator": displayCoordinator.isStillValid(by: .boundsDrift, echoing: !drifted),
             ])
             if !drifted {
+                phoneDriftStreak = 0
                 autoReadBusy = false; autoReadBusySince = nil
                 return
             }
@@ -6163,23 +6288,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 "coordinator": displayCoordinator.isStillValid(by: .boundsDrift, echoing: !drifted),
             ])
             if !drifted {
+                phoneDriftStreak = 0
                 autoReadBusy = false; autoReadBusySince = nil
                 return
             }
+            // Speed pass (2027-01-02): both drift checks above can
+            // disagree with "unchanged" on a single noisy OCR bounding
+            // box even though the phone never actually moved -- live
+            // evidence (session-3762CCB0, 2027-01-02): identical
+            // phone_plates content (same blocks/plates/overflow counts)
+            // relaid out and redrawn roughly every 2s for 30+s straight,
+            // these two checks alternating existing=true/false on
+            // successive scans the whole time. Require the drift to
+            // repeat on the next scan too (same 2-confirm bar
+            // ScreenKindTracker and the message-card candidate counter
+            // already use elsewhere in this file, not a new threshold)
+            // before actually paying for a relayout+redraw of content
+            // whose translation hasn't changed; a single noisy frame now
+            // just holds the current display instead of forcing it to
+            // flash through a redraw. See shouldRedrawForPhoneDrift.
+            let decision = Self.shouldRedrawForPhoneDrift(drifted: true, streak: phoneDriftStreak)
+            phoneDriftStreak = decision.newStreak
+            if !decision.redraw {
+                autoReadBusy = false; autoReadBusySince = nil
+                return
+            }
+        } else {
+            phoneDriftStreak = 0
         }
         let generation = inputGeneration
         let autoGeneration = autoReadGeneration
         autoReadBusySince = Date()
         autoReadTask = Task { [weak self] in
             guard let self else { return }
+            // Speed pass (2027-01-02): these used to be awaited one block
+            // at a time even though Gemma's own server batches real
+            // concurrent requests at no extra wall-clock cost up to
+            // gemmaBookGate's ceiling (addendum 54/40's own measured
+            // ~13 tok/s single vs ~53-57 tok/s aggregate at four
+            // concurrent) -- a benefit book pages already got from their
+            // own 4-in-flight dispatch loop (startNext() above), never
+            // extended to the phone/menu per-block path. Unlike a book
+            // page's progressive reveal, these results have no display-
+            // order requirement (showPhone takes the whole set at once),
+            // so a plain unordered TaskGroup is enough. Plamo-routed
+            // blocks still serialize on translationScheduler's single
+            // real slot exactly as before; only Gemma-routed blocks (now
+            // on gemmaBookGate, see acquireTranslationSlot) actually run
+            // in parallel.
             var fresh: [String: String] = [:]
-            for block in missing {
-                if Task.isCancelled { return }
-                var value = await self.translateReadingBlock(block.text, priority: .autoReading)
-                if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    value = await self.translateReadingBlock(block.text, priority: .autoReading, retryFailed: true)
+            await withTaskGroup(of: (String, String).self) { group in
+                for block in missing {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (ReadingTranslationCache.key(block.text), "") }
+                        var value = await self.translateReadingBlock(block.text, priority: .autoReading)
+                        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            value = await self.translateReadingBlock(block.text, priority: .autoReading, retryFailed: true)
+                        }
+                        return (ReadingTranslationCache.key(block.text), value)
+                    }
                 }
-                fresh[ReadingTranslationCache.key(block.text)] = value
+                for await (key, value) in group {
+                    fresh[key] = value
+                }
             }
             DispatchQueue.main.async {
                 guard self.inputGeneration == generation, self.autoReadGeneration == autoGeneration else { return }
@@ -6396,6 +6567,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stopPlateTracking()
         phoneShownKeys = []
         phoneShownBounds = [:]
+        phoneDriftStreak = 0
         menuShownBounds = [:]
         readingOverlay?.orderOut(nil)
         if readingPanelAutoShown { readingPanel?.orderOut(nil); readingPanelAutoShown = false }
@@ -6802,14 +6974,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // contract (fourth review 4R.1): if the slot is not
             // granted within thirty seconds the read fails
             // whole, rather than dribbling into the per-line
-            // fallback against a busy server.
-            guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
+            // fallback against a busy server. Speed pass
+            // (2027-01-02): that 30s give-up only applies when this
+            // resolves to the real Plamo slot -- a Gemma-engine call
+            // (text.count >= 80 / book / poster, see
+            // translateReadingBlock's `prompt` just above this
+            // function's caller) now takes gemmaBookGate instead, same
+            // as acquireTranslationSlot's doc comment explains, which
+            // has no timeout of its own (same as the existing `whole:
+            // true` path) but also never blocks the unrelated,
+            // higher-priority Plamo slot subtitles/instructions need.
+            guard await acquireTranslationSlot(priority: priority, timeout: 30) else {
                 return ""
             }
             let value = try? await translator.translate(rest.joined(separator: "\n"),
                                                         maxTokens: Self.readingTokenLimit(for: rest.joined(separator: "\n")),
                                                         retry: retry)
-            translationScheduler.release()
+            releaseTranslationSlot()
             if let value {
                 translatedRest = value.components(separatedBy: .newlines)
             }

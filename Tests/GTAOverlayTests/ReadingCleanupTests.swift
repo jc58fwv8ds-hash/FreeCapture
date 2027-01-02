@@ -1160,6 +1160,12 @@ final class ReadingCleanupTests: XCTestCase {
         app.readingOverlayShown = true
         app.autoReadOverlayShown = true
         app.lastAutoReadFingerprint = "last-fingerprint"
+        // Speed pass (2027-01-02): phoneDriftStreak is a new stamp on the
+        // same "must not survive a clear" footgun class this test already
+        // guards -- a stale streak surviving a clear could make the very
+        // next phone display wait out a spurious extra drift-confirm tick
+        // it shouldn't need.
+        app.phoneDriftStreak = 2
 
         app.clearReadingDisplay(reason: "test")
 
@@ -1169,6 +1175,7 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(app.messageCardShownResults.isEmpty)
         XCTAssertTrue(app.phoneShownKeys.isEmpty)
         XCTAssertTrue(app.phoneShownBounds.isEmpty)
+        XCTAssertEqual(app.phoneDriftStreak, 0)
         XCTAssertFalse(app.readingPanelAutoShown)
         XCTAssertFalse(app.readingOverlayShown)
         XCTAssertFalse(app.autoReadOverlayShown)
@@ -1670,5 +1677,115 @@ final class ReadingCleanupTests: XCTestCase {
     /// A line with no "@" prefix at all is never a candidate.
     func testSplitHandlePrefixNonHandleStaysNil() {
         XCTAssertNil(AppDelegate.splitHandlePrefix("dont remember much but I", hasMoreLines: true))
+    }
+
+    // MARK: - Speed/display pass (2027-01-02)
+
+    /// Drift guard (same idiom as CaptureSource.ocrPollInterval): this was
+    /// 2.0s, which silently capped maybeAutoRead's own inner cadence gate
+    /// (the phone's intended 1.0s fast path could never fire faster than
+    /// the outer timer tick). Measured live in session-3762CCB0
+    /// (2027-01-02): reading_auto_check never fired faster than 2s even
+    /// while the phone was up the whole time. 0.5s matches instructionTimer's
+    /// own tick rate.
+    func testAutoReadTimerIntervalIsHalfSecond() {
+        XCTAssertEqual(AppDelegate.autoReadTimerInterval, 0.5)
+    }
+
+    /// reconcilePhone's two bounds-drift checks (the 0.012/0.02 exact-match
+    /// bar and the 0.03 known-overlap bar) can each independently say
+    /// "drifted" on a single noisy OCR bounding box even though the phone
+    /// never moved -- live evidence (session-3762CCB0, 2027-01-02):
+    /// identical phone_plates content (same blocks/plates/overflow counts)
+    /// relaid out and redrawn roughly every 2s for 30+s straight. A single
+    /// drifted reading must now hold (not redraw) and only actually redraw
+    /// once the drift repeats on the very next scan -- the same 2-confirm
+    /// bar ScreenKindTracker already uses elsewhere in this file.
+    func testShouldRedrawForPhoneDriftRequiresTwoConsecutiveHits() {
+        // Not drifted: never redraws, and always resets the streak, no
+        // matter how high it had climbed.
+        XCTAssertEqual(AppDelegate.shouldRedrawForPhoneDrift(drifted: false, streak: 0).redraw, false)
+        XCTAssertEqual(AppDelegate.shouldRedrawForPhoneDrift(drifted: false, streak: 0).newStreak, 0)
+        XCTAssertEqual(AppDelegate.shouldRedrawForPhoneDrift(drifted: false, streak: 5).newStreak, 0)
+
+        // First drifted reading from a clean streak: holds, streak becomes 1.
+        let first = AppDelegate.shouldRedrawForPhoneDrift(drifted: true, streak: 0)
+        XCTAssertFalse(first.redraw, "a single noisy frame must not force a redraw")
+        XCTAssertEqual(first.newStreak, 1)
+
+        // Second drifted reading in a row: redraws, and the streak resets
+        // so a third, fourth, ... drifted reading doesn't redraw every
+        // single time either -- it has to earn it again.
+        let second = AppDelegate.shouldRedrawForPhoneDrift(drifted: true, streak: first.newStreak)
+        XCTAssertTrue(second.redraw, "two drifted readings in a row should actually correct the display")
+        XCTAssertEqual(second.newStreak, 0)
+    }
+
+    /// Extracted routing decision (acquireTranslationSlot/
+    /// releaseTranslationSlot): a Gemma-engine reading-block call takes
+    /// gemmaBookGate (its own N-slot concurrency), never
+    /// translationScheduler -- the real single Plamo llama-server slot
+    /// subtitles/instructions need. Live evidence (session-3762CCB0,
+    /// 2027-01-02): a 115-char Gemma call took 6823ms and a 360-char one
+    /// 12063ms, both of which used to hold the shared Plamo slot the whole
+    /// time with no preemption for a higher-priority request arriving
+    /// mid-call.
+    func testTranslationSlotUsesGemmaGateRoutesByResolvedEngine() {
+        XCTAssertTrue(AppDelegate.translationSlotUsesGemmaGate(engine: .gemma))
+        XCTAssertFalse(AppDelegate.translationSlotUsesGemmaGate(engine: .plamo))
+        XCTAssertFalse(AppDelegate.translationSlotUsesGemmaGate(engine: .bookGemma),
+                       "only the literal .gemma engine moves off the shared Plamo slot")
+        XCTAssertFalse(AppDelegate.translationSlotUsesGemmaGate(engine: nil),
+                       "no reading prompt in scope (e.g. a subtitle call) must stay on the Plamo slot")
+    }
+
+    /// phoneScreenRecent's 5s latch exists so a momentary miss of
+    /// scanForInstruction's weaker text-only phone heuristic doesn't flip
+    /// screenKindTracker away from .phone while the phone is genuinely
+    /// still up (addendum 79) -- but it used to decay on a flat clock
+    /// regardless of whether the phone had actually been closed seconds
+    /// ago, which is what made the phone's displayed translation outlive a
+    /// real close ("スマホ閉じても残り続けすぎる", user report 2027-01-02).
+    /// noteUnconfirmedPhoneScreen lets maybeAutoRead's own richer
+    /// (image+text) per-scan signal end the latch immediately once it
+    /// disagrees twice in a row, instead of always waiting out the full 5s.
+    func testNoteUnconfirmedPhoneScreenEndsLatchAfterTwoConsecutiveMisses() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        // A no-op while the latch is already cold (nothing confirmed yet).
+        app.noteUnconfirmedPhoneScreen()
+        XCTAssertEqual(app.lastPhoneScreenAt, Date.distantPast)
+
+        app.noteConfirmedPhoneScreen()
+        XCTAssertTrue(app.phoneScreenRecent)
+
+        // One miss: still within the 5s latch, unaffected.
+        app.noteUnconfirmedPhoneScreen()
+        XCTAssertTrue(app.phoneScreenRecent, "a single miss must not end the latch early")
+
+        // Two misses in a row: the latch ends immediately, not after a
+        // further wait.
+        app.noteUnconfirmedPhoneScreen()
+        XCTAssertFalse(app.phoneScreenRecent)
+        XCTAssertEqual(app.lastPhoneScreenAt, Date.distantPast)
+    }
+
+    /// A confirmed phone sighting resets the miss streak -- an isolated
+    /// single miss followed by a fresh confirmation must not combine with
+    /// a later single miss to end the latch early (that would defeat the
+    /// "two IN A ROW" bar the test above pins).
+    func testNoteConfirmedPhoneScreenResetsMissStreak() throws {
+        let app = AppDelegate()
+        app.logger = try DiagnosticLogger()
+        defer { try? FileManager.default.removeItem(at: app.logger.url) }
+
+        app.noteConfirmedPhoneScreen()
+        app.noteUnconfirmedPhoneScreen()
+        app.noteConfirmedPhoneScreen()
+        app.noteUnconfirmedPhoneScreen()
+        XCTAssertTrue(app.phoneScreenRecent,
+                      "two misses separated by a fresh confirmation are not two in a row")
     }
 }
