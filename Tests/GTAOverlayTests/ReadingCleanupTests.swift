@@ -1467,6 +1467,39 @@ final class ReadingCleanupTests: XCTestCase {
                        "a stamp 5s in the past elapses to 5, not -5 or 0")
     }
 
+    /// Phone-news regression (confirmed via live log session-747AE42C:
+    /// every phone_elapsed field read -1/distantPast despite 31 confirmed
+    /// `display_core_slice7_compare slot=phone existing=true` events in the
+    /// same session). `lastPhoneScreenAt`'s only writer used to sit in
+    /// maybeAutoRead's non-phone branch (main.swift:~3742, gated on
+    /// `screen.phone`) -- unreachable in practice, since the earlier
+    /// `if screen.phone, let phoneRect = screen.phoneRect { ...; return }`
+    /// branch already exits whenever screen.phone is true, and
+    /// applyScreenRules never returns phone: true with a nil phoneRect.
+    /// `phoneScreenRecent` was therefore always false, silently defeating
+    /// both the addendum 79 follow-up's `|| self.phoneScreenRecent`
+    /// fallback (scanForInstruction's own text-only phone guess misses a
+    /// news article or Instagram-style comments screen, which carries none
+    /// of PhoneCues.isPhone's headings/app-names/send+scroll-or-back cues)
+    /// and the addendum 42 exemptions that keep phone screens out of the
+    /// subtitle-suppression and dialogue-started auto-read-clear paths.
+    /// `noteConfirmedPhoneScreen()` is now the only writer, called from the
+    /// branch where screen.phone is independently confirmed true for that
+    /// scan; this pins its boundary.
+    func testNoteConfirmedPhoneScreenMakesPhoneScreenRecentTrue() {
+        let app = AppDelegate()
+        XCTAssertFalse(app.phoneScreenRecent,
+                       "a never-confirmed phone screen must not read as recent")
+
+        app.noteConfirmedPhoneScreen()
+        XCTAssertTrue(app.phoneScreenRecent,
+                      "a just-confirmed phone screen must read as recent immediately")
+
+        app.lastPhoneScreenAt = Date().addingTimeInterval(-6)
+        XCTAssertFalse(app.phoneScreenRecent,
+                       "the latch must expire past the 5s window, same boundary as systemScreenRecent/bookScreenRecent")
+    }
+
     /// §9.2: boundary for the new book-chunk cross-engine rescue
     /// (`shouldRescueWholeChunkToPlamo`) -- the mirror of the existing
     /// plamo->gemma rescue's own condition, but for a `whole: true`

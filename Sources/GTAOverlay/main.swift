@@ -3502,6 +3502,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // stability wait, no same-screen tests by block count.
                 if screen.phone, let phoneRect = screen.phoneRect {
                     self.phoneSeenAt = Date()
+                    // lastPhoneScreenAt (read by phoneScreenRecent) used to be
+                    // stamped only at main.swift:~3742, inside the non-phone
+                    // branch below — unreachable here since this `return`
+                    // already exits whenever screen.phone is true, and
+                    // applyScreenRules never returns phone: true with a nil
+                    // phoneRect. So lastPhoneScreenAt was never actually
+                    // written (confirmed: every phone_elapsed field in a real
+                    // session's log read -1/distantPast despite dozens of
+                    // confirmed phone detections), silently defeating the
+                    // addendum 79 follow-up's `|| self.phoneScreenRecent`
+                    // fallback and the addendum 42 exemptions at lines ~1697
+                    // and ~1765 alike. Stamped where screen.phone is actually
+                    // true.
+                    self.noteConfirmedPhoneScreen()
                     self.reconcilePhone(Self.readableBlocks(blocks, phone: true), phone: phoneRect, frame: frame)
                     return
                 }
@@ -4650,8 +4664,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// the conversation's lines reappeared as chips over the
     /// message list the player had already navigated to
     /// (session C6C784D5, 2026-12-03 (Thu)).
-    private var lastPhoneScreenAt: Date = .distantPast
-    private var phoneScreenRecent: Bool { Date().timeIntervalSince(lastPhoneScreenAt) < 5 }
+    var lastPhoneScreenAt: Date = .distantPast
+    var phoneScreenRecent: Bool { Date().timeIntervalSince(lastPhoneScreenAt) < 5 }
+    /// The only writer of `lastPhoneScreenAt`: called from maybeAutoRead's
+    /// `if screen.phone, let phoneRect = screen.phoneRect { ...; return }`
+    /// branch, where screen.phone was independently (image+text) confirmed
+    /// true for THIS scan — never from scanForInstruction's own noteScreen-
+    /// ScanForMenu call, whose `phone` argument already ORs in
+    /// phoneScreenRecent (addendum 79 follow-up); stamping from there would
+    /// make the latch re-arm itself forever once triggered once.
+    func noteConfirmedPhoneScreen() {
+        lastPhoneScreenAt = Date()
+    }
     /// Addendum 47: the same memory for book pages. The memorial
     /// plaque panel's text was chipped by the instruction path and
     /// plastered as subtitles over the reading display (live
