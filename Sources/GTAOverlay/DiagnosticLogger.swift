@@ -44,16 +44,49 @@ final class DiagnosticLogger {
             || phase == "app_self_relaunch" || phase == "logger_dropped"
     }
 
-    init() throws {
-        let directory = URL(fileURLWithPath: NSHomeDirectory())
+    /// Dedicated to the startup sweep, separate from the per-record
+    /// write `queue`: the two never need to serialize against each
+    /// other, and a sweep (summarizeBeforeRemoval's full-file reads)
+    /// must never queue behind, or block, this session's own writes.
+    private static let sweepQueue = DispatchQueue(label: "local.gtaoverlay.diagnostics.sweep", qos: .utility)
+
+    private static func defaultDirectory() -> URL {
+        URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Library/Application Support/GTAOverlay/diagnostics", isDirectory: true)
+    }
+
+    /// `sweepCompletion` exists only for tests to wait on the
+    /// background sweep deterministically; production callers never
+    /// pass one.
+    convenience init(sweepCompletion: (() -> Void)? = nil) throws {
+        try self.init(directory: Self.defaultDirectory(), sweepCompletion: sweepCompletion)
+    }
+
+    /// Startup used to sweep old sessions (summarizeBeforeRemoval's
+    /// full `Data(contentsOf:)` read of every doomed file) before
+    /// this session's own file even existed, synchronously, on
+    /// main.swift's applicationDidFinishLaunching main-thread call
+    /// (performance_optimization_pass addendum 85 measured ~0.84s
+    /// per ~24.8MB doomed file this way). Nothing downstream of
+    /// `logger = try DiagnosticLogger()` in applicationDidFinishLaunching
+    /// reads session-summaries.jsonl or the diagnostics directory —
+    /// it only needs `logger.url`/`logger` to exist — so this
+    /// session's own file is now created first (fast: directory
+    /// create + empty-file create) and the sweep of OLD sessions runs
+    /// after, off the main thread. The new file is always the newest
+    /// by mtime, so the sweep (sorted newest-first, keeps the first
+    /// 20) never considers evicting it.
+    init(directory: URL, sweepCompletion: (() -> Void)? = nil) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        Self.sweepOldSessions(in: directory)
         url = directory.appendingPathComponent("session-\(UUID().uuidString).jsonl")
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
         handle = try FileHandle(forWritingTo: url)
+        Self.sweepQueue.async {
+            Self.sweepOldSessions(in: directory)
+            sweepCompletion?()
+        }
     }
 
     deinit {

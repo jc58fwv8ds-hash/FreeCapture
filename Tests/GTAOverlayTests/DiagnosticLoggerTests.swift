@@ -189,6 +189,47 @@ final class DiagnosticLoggerTests: XCTestCase {
         XCTAssertEqual(readSummaryLines(in: dir).count, 1)
     }
 
+    // MARK: - init's sweep runs off the main thread, after this session's own file exists
+
+    /// The startup sweep (summarizeBeforeRemoval's full-file reads) used to
+    /// run synchronously inside init(), before this session's own file
+    /// existed, blocking applicationDidFinishLaunching's main thread
+    /// (performance_optimization_pass addendum 85). init(directory:) now
+    /// creates this session's own file first and returns; the sweep of
+    /// OLD sessions runs on a background queue afterward. This pins the
+    /// ordering: the new file is on disk immediately, before the
+    /// sweepCompletion callback ever fires.
+    func testInitCreatesOwnFileBeforeSweepCompletes() throws {
+        let dir = try makeTempDiagnosticsDir()
+        try writeSession(in: dir, name: "doomed", frameCount: DiagnosticLogger.minFramesForSummary,
+                          ageSeconds: 8 * 24 * 3600)
+        let sweepDone = expectation(description: "sweep completed")
+        let logger = try DiagnosticLogger(directory: dir, sweepCompletion: { sweepDone.fulfill() })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logger.url.path),
+                      "this session's own file must exist as soon as init() returns, not after the sweep")
+        wait(for: [sweepDone], timeout: 5)
+        logger.close()
+    }
+
+    /// Once the background sweep completes, it has the same effect as the
+    /// synchronous call tested above: the doomed old session is
+    /// summarized and removed, and this session's own (brand new, always
+    /// newest-by-mtime) file survives untouched.
+    func testInitSweepEventuallyRemovesDoomedSessionAndKeepsOwnFile() throws {
+        let dir = try makeTempDiagnosticsDir()
+        let doomed = try writeSession(in: dir, name: "doomed", frameCount: DiagnosticLogger.minFramesForSummary,
+                                       ageSeconds: 8 * 24 * 3600)
+        let sweepDone = expectation(description: "sweep completed")
+        let logger = try DiagnosticLogger(directory: dir, sweepCompletion: { sweepDone.fulfill() })
+        wait(for: [sweepDone], timeout: 5)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: doomed.path),
+                       "the doomed session is still evicted once the background sweep runs")
+        XCTAssertEqual(readSummaryLines(in: dir).count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logger.url.path),
+                      "the active session's own file, always newest by mtime, is never swept")
+        logger.close()
+    }
+
     func testPercentilesOfSingleSampleReturnThatSample() {
         let stats = DiagnosticLogger.percentiles([42.0])
         XCTAssertEqual(stats["p50"], 42.0)
