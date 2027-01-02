@@ -734,7 +734,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         let devices = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.external], mediaType: .video, position: .unspecified
         ).devices.filter(\.isConnected)
-        guard let selected = name == nil ? devices.first :
+        // Continuity Camera (iPhone) also appears as an external device
+        // and can sort first; never pick it implicitly. The capture
+        // button means the HDMI capture device.
+        guard let selected = name == nil ?
+                (devices.first(where: { !$0.isContinuityCamera }) ?? devices.first) :
                 devices.first(where: { $0.localizedName.localizedCaseInsensitiveContains(name!) }) else {
             throw CaptureError.deviceNotFound
         }
