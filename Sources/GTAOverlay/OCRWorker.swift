@@ -447,17 +447,57 @@ final class OCRWorkerClient {
     /// for; 1.5 GB sits far above a healthy worker's ~100 MB.
     static var recycleFootprintBytes: Int64 = 1_500_000_000
 
-    private static func footprintBytes(of pid: pid_t) -> Int64? {
+    private static func rusage(of pid: pid_t) -> (resident: Int64, footprint: Int64)? {
         var info = rusage_info_v2()
         let ok = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
                 proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
             }
         }
-        return ok == 0 ? Int64(info.ri_phys_footprint) : nil
+        guard ok == 0 else { return nil }
+        return (Int64(info.ri_resident_size), Int64(info.ri_phys_footprint))
     }
+
+    /// Thinning for `onFootprintSample` (investigation into the
+    /// resident-vs-footprint gap: a live worker showed 2.5 GB
+    /// resident against an 80 MB footprint, see the backstop's note
+    /// above). A sample per recognize would be one per OCR frame;
+    /// instead one is emitted at most every `footprintSampleInterval`,
+    /// plus immediately whenever either value moves by more than
+    /// `footprintSampleChangeBytes`, so a genuine balloon is still
+    /// caught between timed samples.
+    static var footprintSampleInterval: TimeInterval = 30
+    static var footprintSampleChangeBytes: Int64 = 100_000_000
+    private var lastFootprintLogAt: CFAbsoluteTime = 0
+    private var lastLoggedResidentBytes: Int64?
+    private var lastLoggedFootprintBytes: Int64?
+
+    static func movedEnough(_ new: Int64?, _ old: Int64?, by threshold: Int64) -> Bool {
+        switch (new, old) {
+        case (nil, nil): return false
+        case (nil, _), (_, nil): return true
+        case let (new?, old?): return abs(new - old) >= threshold
+        }
+    }
+
+    /// Pure decision behind the throttling described above, split out
+    /// so it can be unit-tested with synthetic readings instead of a
+    /// real worker process's actual memory use.
+    static func shouldSampleFootprint(now: CFAbsoluteTime, lastLogAt: CFAbsoluteTime,
+                                       resident: Int64?, lastLoggedResident: Int64?,
+                                       footprint: Int64?, lastLoggedFootprint: Int64?) -> Bool {
+        now - lastLogAt >= footprintSampleInterval
+            || movedEnough(resident, lastLoggedResident, by: footprintSampleChangeBytes)
+            || movedEnough(footprint, lastLoggedFootprint, by: footprintSampleChangeBytes)
+    }
+
     private var servedSinceLaunch = 0
     private var recognizedSinceLaunch = false
+    /// Called at most every `footprintSampleInterval` (or sooner on a
+    /// large move): (kind, ["resident_bytes": Int64 or NSNull,
+    /// "footprint_bytes": Int64 or NSNull]). Separate from `onRestart`,
+    /// which only fires on an actual recycle/replacement.
+    var onFootprintSample: ((String, [String: Any]) -> Void)?
 
     func send(op: OCRWorkerWire.Op, image: CGImage?, timeout requested: TimeInterval) throws -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
@@ -539,11 +579,23 @@ final class OCRWorkerClient {
         // machine. A recycle is planned maintenance, not a failure -
         // it does not spend the replacement budget, and the next
         // request simply launches a fresh worker.
-        if op == .recognize, let process, process.isRunning,
-           let footprint = Self.footprintBytes(of: process.processIdentifier),
-           footprint > Self.recycleFootprintBytes {
-            onRestart?(kind, "rss_recycle \(footprint / 1_000_000)MB")
-            killLocked()
+        if op == .recognize, let process, process.isRunning {
+            let usage = Self.rusage(of: process.processIdentifier)
+            if let usage, usage.footprint > Self.recycleFootprintBytes {
+                onRestart?(kind, "rss_recycle \(usage.footprint / 1_000_000)MB")
+                killLocked()
+            } else {
+                let now = CFAbsoluteTimeGetCurrent()
+                if Self.shouldSampleFootprint(now: now, lastLogAt: lastFootprintLogAt,
+                                               resident: usage?.resident, lastLoggedResident: lastLoggedResidentBytes,
+                                               footprint: usage?.footprint, lastLoggedFootprint: lastLoggedFootprintBytes) {
+                    lastFootprintLogAt = now
+                    lastLoggedResidentBytes = usage?.resident
+                    lastLoggedFootprintBytes = usage?.footprint
+                    onFootprintSample?(kind, ["resident_bytes": usage?.resident ?? NSNull(),
+                                               "footprint_bytes": usage?.footprint ?? NSNull()])
+                }
+            }
         }
         return reply
     }
@@ -730,6 +782,9 @@ final class ScreenOCRService {
                                     ["kind": kind, "reason": reason,
                                      "restarts": created?.restarts ?? -1])
             }
+            created.onFootprintSample = { [weak self] kind, fields in
+                self?.onDiagnostic?("ocr_worker_footprint", ["kind": kind].merging(fields) { _, new in new })
+            }
             client = created
             onDiagnostic?("ocr_worker_enabled", ["kind": "screen"])
         }
@@ -848,6 +903,9 @@ final class OCRWorkerPool {
             clients[index].onRestart = { [weak self] kind, reason in
                 self?.onEvent?("ocr_worker_restarted",
                                ["kind": kind, "slot": index, "reason": reason])
+            }
+            clients[index].onFootprintSample = { [weak self] kind, fields in
+                self?.onEvent?("ocr_worker_footprint", ["kind": kind, "slot": index].merging(fields) { _, new in new })
             }
         }
         // Warm one at a time: several processes loading Vision's model

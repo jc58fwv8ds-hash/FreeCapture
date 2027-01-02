@@ -252,4 +252,82 @@ final class OCRWorkerClientTests: XCTestCase {
         print("POOL_SEQ failed \(failed) worst \(Int(worst * 1000)) ms events: \(log.joined(separator: " | "))")
         XCTAssertEqual(failed, 0)
     }
+
+    // MARK: - Footprint sample thinning (resident vs phys_footprint investigation)
+
+    /// A steady worker (no elapsed time, no movement) must not resample
+    /// every single recognize — that would mean one diagnostic record
+    /// per OCR frame on the display path.
+    func testFootprintSampleSkippedWhenUnchangedAndRecent() {
+        XCTAssertFalse(OCRWorkerClient.shouldSampleFootprint(
+            now: 100, lastLogAt: 99,
+            resident: 200_000_000, lastLoggedResident: 200_000_000,
+            footprint: 80_000_000, lastLoggedFootprint: 80_000_000))
+    }
+
+    /// Once the interval has elapsed, a sample is taken even with no
+    /// movement at all, so a flatlined worker still gets a baseline
+    /// data point to compare resident against footprint.
+    func testFootprintSampleFiresAfterInterval() {
+        XCTAssertTrue(OCRWorkerClient.shouldSampleFootprint(
+            now: 100, lastLogAt: 100 - OCRWorkerClient.footprintSampleInterval,
+            resident: 200_000_000, lastLoggedResident: 200_000_000,
+            footprint: 80_000_000, lastLoggedFootprint: 80_000_000))
+    }
+
+    /// A resident jump past the change threshold samples immediately,
+    /// even mid-interval — this is the case that would catch a
+    /// resident/footprint divergence (the 2.5 GB resident / 80 MB
+    /// footprint gap) between two timed samples.
+    func testFootprintSampleFiresOnResidentJumpEvenMidInterval() {
+        XCTAssertTrue(OCRWorkerClient.shouldSampleFootprint(
+            now: 100, lastLogAt: 95,
+            resident: 200_000_000 + OCRWorkerClient.footprintSampleChangeBytes, lastLoggedResident: 200_000_000,
+            footprint: 80_000_000, lastLoggedFootprint: 80_000_000))
+    }
+
+    /// Same, for footprint alone moving past the threshold.
+    func testFootprintSampleFiresOnFootprintJumpEvenMidInterval() {
+        XCTAssertTrue(OCRWorkerClient.shouldSampleFootprint(
+            now: 100, lastLogAt: 95,
+            resident: 200_000_000, lastLoggedResident: 200_000_000,
+            footprint: 80_000_000 + OCRWorkerClient.footprintSampleChangeBytes, lastLoggedFootprint: 80_000_000))
+    }
+
+    /// `proc_pid_rusage` failing (nil reading) must itself be treated as
+    /// a move worth recording, not silently skipped, so a string of
+    /// read failures still shows up in the diagnostic log.
+    func testFootprintSampleFiresWhenReadingBecomesNilOrRecovers() {
+        XCTAssertTrue(OCRWorkerClient.shouldSampleFootprint(
+            now: 100, lastLogAt: 95,
+            resident: nil, lastLoggedResident: 200_000_000,
+            footprint: 80_000_000, lastLoggedFootprint: 80_000_000))
+        XCTAssertTrue(OCRWorkerClient.shouldSampleFootprint(
+            now: 100, lastLogAt: 95,
+            resident: 200_000_000, lastLoggedResident: 200_000_000,
+            footprint: nil, lastLoggedFootprint: 80_000_000))
+    }
+
+    /// End-to-end through a real worker: `onFootprintSample` fires with
+    /// both keys present (as Int64 or explicit NSNull, never simply
+    /// missing) so the display path never has to special-case a
+    /// dropped field.
+    func testRealWorkerEmitsFootprintSampleWithBothFields() throws {
+        let client = OCRWorkerClient(kind: "subtitle", executableURL: workerBinary)
+        defer { client.terminate() }
+        var samples: [[String: Any]] = []
+        let sampleLock = NSLock()
+        client.onFootprintSample = { _, fields in
+            sampleLock.lock(); samples.append(fields); sampleLock.unlock()
+        }
+        let context = CGContext(data: nil, width: 640, height: 360, bitsPerComponent: 8,
+                                bytesPerRow: 640 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        let frame = context.makeImage()!
+        _ = try? client.send(op: .recognize, image: frame, timeout: 20)
+        sampleLock.lock(); let first = samples; sampleLock.unlock()
+        guard let sample = first.first else { return XCTFail("expected a first-ever footprint sample") }
+        XCTAssertNotNil(sample["resident_bytes"])
+        XCTAssertNotNil(sample["footprint_bytes"])
+    }
 }
