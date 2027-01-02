@@ -6683,6 +6683,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Only the unit's first line maps to an output slot.
         var rest: [String] = []
         var restIndexOfLine: [Int: Int] = [:]
+        var handlePrefixes: [Int: String] = [:]
         var openUnit: Int? = nil
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6690,6 +6691,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // The raw line is looked up first: an entry may include
             // what cleaning removes ("2d view r3").
             let rawTrimmed = rawLines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            // A handle followed by real message text on the same OCR
+            // line ("@senorita_calientee girl I" / "dont remember much
+            // but I" / "deffff know u weren't there" / "lol", session
+            // FF0C168A 2027-01-02) used to be swallowed whole by the
+            // handle pass-through below, dropping "girl I" from the
+            // translation entirely. Split the handle off and feed the
+            // remainder into the ordinary sentence/continuation unit
+            // when more lines follow, so a standalone single-line
+            // byline (note 0039's OCR-split "@have a.vice day") still
+            // passes through whole via the priceOnly branch below.
+            if let split = Self.splitHandlePrefix(trimmed, hasMoreLines: index + 1 < lines.count) {
+                handlePrefixes[index] = split.prefix
+                if let unit = openUnit, let last = rest[unit].last, ".!?…".contains(last) {
+                    openUnit = nil
+                }
+                restIndexOfLine[index] = rest.count
+                rest.append(split.remainder)
+                openUnit = rest.count - 1
+                continue
+            }
             // Amounts need no translation (and the model turned
             // "$1,153 / $3,024" into one 「3,024ドル」, note 2241).
             // Garbled amounts ("$Ч,660") and bare one- or two-letter
@@ -6836,7 +6857,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     translation = retried
                 }
                 if let shown = Self.readingLineOutput(source: source, translation: translation) {
-                    out.append(shown)
+                    if let prefix = handlePrefixes[index] {
+                        out.append("\(prefix) \(shown)")
+                    } else {
+                        out.append(shown)
+                    }
                 } else {
                     logger.record("reading_profanity_suppressed",
                                   fields: ["source": source, "translation": translation])
@@ -7268,6 +7293,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if !label.isEmpty, label.contains(where: \.isLetter) { return (label, price, true) }
         }
         return nil
+    }
+
+    /// Splits a leading social-media handle from real message text on the
+    /// same OCR line ("@senorita_calientee girl I", session FF0C168A
+    /// 2027-01-02) so the trailing words join the block's ordinary
+    /// sentence/continuation unit instead of being discarded along with
+    /// the untranslated handle. Only fires when another line follows in
+    /// the block (a real message bubble keeps wrapping), so a standalone
+    /// single-line byline that is itself OCR-split across spaces (note
+    /// 0039's "@have a.vice day") is left alone to pass through whole via
+    /// the caller's existing handle-only path.
+    static func splitHandlePrefix(_ trimmed: String, hasMoreLines: Bool) -> (prefix: String, remainder: String)? {
+        guard trimmed.hasPrefix("@"), hasMoreLines,
+              let spaceIndex = trimmed.firstIndex(of: " ") else { return nil }
+        let remainder = trimmed[trimmed.index(after: spaceIndex)...]
+            .trimmingCharacters(in: .whitespaces)
+        guard !remainder.isEmpty else { return nil }
+        return (String(trimmed[..<spaceIndex]), remainder)
     }
 
     /// True for a line made of two or more short all-caps words:

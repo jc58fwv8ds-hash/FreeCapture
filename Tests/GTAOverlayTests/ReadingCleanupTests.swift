@@ -1639,4 +1639,36 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(AppDelegate.shouldUseCachedReadingBlock(retryFailed: true, cachedIsEmpty: true),
                        "retry requested against a remembered empty failure: bypass the cache and retranslate")
     }
+
+    /// Session FF0C168A (2027-01-02, phone mistranslation report): a
+    /// handle sharing its OCR line with the start of the actual message
+    /// ("@senorita_calientee girl I") used to be passed through whole as
+    /// an untranslated "social media handle" token, silently dropping
+    /// "girl I" from the translated output. `splitHandlePrefix` carves the
+    /// handle off so the trailing words reach the translator.
+    func testSplitHandlePrefixDropsNoLongerLoseTrailingWords() {
+        let split = AppDelegate.splitHandlePrefix("@senorita_calientee girl I", hasMoreLines: true)
+        XCTAssertEqual(split?.prefix, "@senorita_calientee")
+        XCTAssertEqual(split?.remainder, "girl I")
+    }
+
+    /// A bare handle with no trailing words is not a split candidate
+    /// (nothing to recover) regardless of how many lines follow.
+    func testSplitHandlePrefixBareHandleStaysNil() {
+        XCTAssertNil(AppDelegate.splitHandlePrefix("@senorita_calientee", hasMoreLines: true))
+    }
+
+    /// A standalone single-line byline is OCR-split across spaces (note
+    /// 0039's "@have a.vice day" is one mangled handle, not a handle plus
+    /// a real sentence). With no further lines in the block, this must
+    /// not split -- the existing handle-only pass-through keeps showing
+    /// it whole.
+    func testSplitHandlePrefixStandaloneBylineStaysNil() {
+        XCTAssertNil(AppDelegate.splitHandlePrefix("@have a.vice day", hasMoreLines: false))
+    }
+
+    /// A line with no "@" prefix at all is never a candidate.
+    func testSplitHandlePrefixNonHandleStaysNil() {
+        XCTAssertNil(AppDelegate.splitHandlePrefix("dont remember much but I", hasMoreLines: true))
+    }
 }
