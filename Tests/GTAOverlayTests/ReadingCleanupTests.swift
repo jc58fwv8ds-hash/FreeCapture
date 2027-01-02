@@ -862,6 +862,25 @@ final class ReadingCleanupTests: XCTestCase {
                                                       CGRect(x: 0.42, y: 0.40, width: 0.05, height: 0.025)))
     }
 
+    /// Display-lane addendum (2027-01-02): a short, distinct new bubble
+    /// that vertically overlaps an already-known one must not be treated
+    /// as a fragment of it just because it has fewer words — it needs to
+    /// actually share most of its words with the known message. A real
+    /// OCR-split fragment ("my car." of "...we'll grab the clothes from
+    /// my car.") still qualifies; an unrelated short reply ("sure thing")
+    /// does not, even though both satisfy the old word-count-only bound.
+    func testPhoneAdoptionRequiresWordOverlapNotJustWordCount() {
+        let known = "we ll grab the clothes from my car"
+        XCTAssertTrue(AppDelegate.isPhoneFragment("my car.", ofKnown: known))
+        XCTAssertTrue(AppDelegate.isPhoneFragment("grab the clothes", ofKnown: known))
+        XCTAssertFalse(AppDelegate.isPhoneFragment("sure thing", ofKnown: known))
+        XCTAssertFalse(AppDelegate.isPhoneFragment("see you later", ofKnown: known))
+        // Still respects the original addendum 26 bound: more words than
+        // the known message is never a fragment of it, even with overlap.
+        XCTAssertFalse(AppDelegate.isPhoneFragment("we ll grab the clothes from my car today for sure",
+                                                    ofKnown: known))
+    }
+
     /// Addendum 7.
     func testAddendum7() {
         // Item 1: the plate above the English, and at least 2.5 s on screen.

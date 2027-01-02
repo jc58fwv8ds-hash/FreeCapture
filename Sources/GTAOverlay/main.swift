@@ -6175,6 +6175,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return horizontal > 0 && shared >= 0.5 * min(a.height, b.height)
     }
 
+    /// True when `text` reads as a fragment of the already-known message
+    /// `knownKey` rather than a distinct message of its own: not more words
+    /// than `knownKey` holds (addendum 26), and most of `text`'s own words
+    /// (0.6, the same bar `matchMemoryKey`'s fuzzy score already uses) are
+    /// actually found somewhere in `knownKey` — word count alone can't
+    /// distinguish "a piece of this message" from "an unrelated short
+    /// message that happens to sit nearby."
+    static func isPhoneFragment(_ text: String, ofKnown knownKey: String) -> Bool {
+        let words = Set(ReadingTranslationCache.key(text).split(separator: " ").map(String.init))
+        guard !words.isEmpty else { return false }
+        let knownWords = Set(knownKey.split(separator: " ").map { $0.lowercased() })
+        guard words.count <= knownWords.count else { return false }
+        let contained = Double(words.intersection(knownWords).count) / Double(words.count)
+        return contained >= 0.6
+    }
+
     static func matchMemoryKey<S: Sequence>(_ text: String, in keys: S) -> String? where S.Element == String {
         let key = ReadingTranslationCache.key(text)
         var best: (key: String, score: Double)?
@@ -6292,11 +6308,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // adopted one choice's key, and a single plate covered
             // both choices with that choice's translation alone, so
             // the player could not tell the options apart.
+            //
+            // Display-lane addendum (2027-01-02): word count alone can't
+            // tell "a piece of this message" from "a distinct short
+            // message that happens to vertically overlap it" — a brand
+            // new, not-yet-memorized bubble with no words in common with
+            // the known one could still pass the word-count bound and get
+            // folded into the known message's plate, showing only the
+            // known message's translation and silently dropping the new
+            // bubble's own content (two bubbles rendered as one). Now
+            // also requires most of this block's own words to actually
+            // appear in the known message's text (isPhoneFragment).
             let key = ownKey ?? resolved.first { candidate in
                 guard let candidateKey = candidate.key,
                       Self.overlapsVertically(candidate.block.bounds, block.bounds) else { return false }
-                return block.text.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
-                    <= candidateKey.split(separator: " ").count
+                return Self.isPhoneFragment(block.text, ofKnown: candidateKey)
             }?.key
             guard let key else {
                 logger.record("phone_message_dropped", fields: ["reason": "no_translation", "source": block.text])
